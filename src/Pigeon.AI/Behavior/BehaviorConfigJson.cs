@@ -195,7 +195,8 @@ public static class BehaviorConfigJson
             new NeedEffects(needs.Fatigue, needs.Boredom, needs.Attention),
             dto.VisitsTarget,
             dto.Novelty,
-            dto.HomeAttachment);
+            dto.HomeAttachment,
+            dto.Quiet);
     }
 
     private static TimeSpan Seconds(double seconds) =>
@@ -255,6 +256,8 @@ internal sealed class IntentDto
     public double Novelty { get; set; }
 
     public double HomeAttachment { get; set; }
+
+    public bool Quiet { get; set; }
 }
 
 internal sealed class ConsiderationDto

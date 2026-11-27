@@ -56,6 +56,10 @@ public sealed record Consideration(ConsiderationInput Input, ResponseCurve Curve
 /// <c>1 − w · знакомство дома · max(0, −склонность)</c> — робкого держит обжитой монитор, у
 /// среднего и любопытного множитель 1; 0 — не учитывается.
 /// </param>
+/// <param name="AllowedInQuiet">
+/// Намерение тихое (#31, ТЗ §11.7): в режиме тишины голубь выбирает только такие — сидит, спит,
+/// чистит перья, но не ходит и не летает.
+/// </param>
 public sealed record IntentDefinition(
     IntentKind Kind,
     IReadOnlyList<AffordanceKind> Targets,
@@ -69,7 +73,8 @@ public sealed record IntentDefinition(
     NeedEffects Needs,
     bool VisitsTarget = false,
     double NoveltyWeight = 0.0,
-    double HomeAttachmentWeight = 0.0)
+    double HomeAttachmentWeight = 0.0,
+    bool AllowedInQuiet = false)
 {
     public bool HasTarget => Targets.Count > 0;
 }
