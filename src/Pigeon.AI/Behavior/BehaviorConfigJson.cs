@@ -119,6 +119,8 @@ public static class BehaviorConfigJson
         return new BehaviorConfig(
             selection.TopK,
             selection.Delta,
+            selection.KeepDelta ?? selection.Delta,
+            selection.Sharpness,
             selection.Momentum,
             Seconds(selection.TravelCostScaleSeconds),
             [.. definitions.OrderBy(d => d.Kind)]);
@@ -228,6 +230,12 @@ internal sealed class SelectionDto
     public int TopK { get; set; }
 
     public double Delta { get; set; }
+
+    /// <summary>Нет в файле — равен <see cref="Delta"/>: удержание по тому же кругу, что и выбор.</summary>
+    public double? KeepDelta { get; set; }
+
+    /// <summary>Нет в файле — 1: розыгрыш пропорционально оценке.</summary>
+    public int Sharpness { get; set; } = 1;
 
     public double Momentum { get; set; }
 
