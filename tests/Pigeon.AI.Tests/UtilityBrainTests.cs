@@ -101,6 +101,52 @@ public sealed class UtilityBrainTests
         Assert.Contains(decision.Choice, decision.Pool);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Sharpness_WeighsOptionsByScoreToThePower(int sharpness)
+    {
+        var brain = new UtilityBrain(BehaviorConfig.Default with { Delta = 0.6, TopK = 10, Sharpness = sharpness });
+        var pigeon = Pigeon(needs: new Needs(0.5, 0.5, 0.5));
+        const int runs = 4000;
+
+        var decisions = Enumerable.Range(0, runs)
+            .Select(seed => brain.Decide(pigeon, [Window, Cursor, OtherMonitor], new IntentCooldowns(), 0, 0, DecisionTrigger.Completed, new Pcg32((ulong)seed, 7)))
+            .ToList();
+        var pool = decisions[0].Pool;
+        var total = pool.Sum(o => Math.Pow(o.Score, sharpness));
+
+        Assert.True(pool.Count >= 3, $"в круге {pool.Count} вариантов");
+        foreach (var option in pool)
+        {
+            var expected = Math.Pow(option.Score, sharpness) / total;
+            var share = decisions.Count(d => d.Choice.Intent == option.Intent && d.Choice.Target == option.Target) / (double)runs;
+            Assert.InRange(share, expected - 0.03, expected + 0.03);
+        }
+    }
+
+    [Theory]
+    [InlineData(DecisionTrigger.Periodic)]
+    [InlineData(DecisionTrigger.Interrupted)]
+    public void WideCircle_KeepsTheCurrentIntentOnlyWithinKeepDelta(DecisionTrigger trigger)
+    {
+        // Круг выбора широкий, но держаться за занятие, которое заметно хуже лучшего, голубь не должен:
+        // иначе угроза или интересная цель ждали бы конца занятия.
+        var brain = new UtilityBrain(BehaviorConfig.Default with { Delta = 0.6, KeepDelta = 0.1, TopK = 10, Sharpness = 3 });
+        var dull = Window with { Id = new AffordanceId(9), PlaceKey = new PlaceKey("poi:dull"), Attractiveness = 0.0, Risk = 0.6 };
+        var pigeon = Pigeon(needs: new Needs(0.2, 0.6, 0.1));
+        pigeon.StartIntent(IntentKind.Explore, dull.Id, dull.PlaceKey, 0, 1_000);
+        var options = brain.Score(pigeon, [Window, dull], new IntentCooldowns(), 10, 0, withMomentum: true);
+        var ratio = options.Single(o => o.Intent == IntentKind.Explore && o.Target == dull.Id).Score / options.Max(o => o.Score);
+        Assert.InRange(ratio, 0.4, 0.9);
+
+        var decisions = Enumerable.Range(0, 200)
+            .Select(seed => brain.Decide(pigeon, [Window, dull], new IntentCooldowns(), 10, 0, trigger, new Pcg32((ulong)seed, 7)))
+            .ToList();
+
+        Assert.Contains(decisions, d => !d.KeptCurrent);
+    }
+
     [Fact]
     public void PeriodicReview_KeepsTheCurrentIntentWhileItIsAmongTheBest()
     {

@@ -46,6 +46,36 @@ public sealed class BehaviorConfigTests
     }
 
     [Fact]
+    public void Parse_WithoutKeepDeltaAndSharpness_BehavesAsBefore()
+    {
+        var config = BehaviorConfigJson.Parse(Minimal);
+
+        Assert.Equal(config.Delta, config.KeepDelta);
+        Assert.Equal(1, config.Sharpness);
+    }
+
+    [Fact]
+    public void Parse_ReadsKeepDeltaAndSharpness()
+    {
+        var config = BehaviorConfigJson.Parse(Minimal.Replace("\"delta\": 0.1,", "\"delta\": 0.4, \"keepDelta\": 0.1, \"sharpness\": 3,", StringComparison.Ordinal));
+
+        Assert.Equal(0.4, config.Delta);
+        Assert.Equal(0.1, config.KeepDelta);
+        Assert.Equal(3, config.Sharpness);
+    }
+
+    [Fact]
+    public void Parse_RejectsKeepDeltaAboveDeltaAndZeroSharpness()
+    {
+        var broken = Minimal.Replace("\"delta\": 0.1,", "\"delta\": 0.3, \"keepDelta\": 0.5, \"sharpness\": 0,", StringComparison.Ordinal);
+
+        var error = Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(broken));
+
+        Assert.Contains(error.Problems, p => p.StartsWith("keepDelta", StringComparison.Ordinal));
+        Assert.Contains(error.Problems, p => p.StartsWith("sharpness", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Parse_IgnoresTheOrderOfIntentsAndTraits()
     {
         const string a = """

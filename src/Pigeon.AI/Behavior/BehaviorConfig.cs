@@ -79,12 +79,17 @@ public sealed record IntentDefinition(
 /// (<see cref="BehaviorConfigJson"/>), по умолчанию — встроенный <c>behavior.json</c>.
 /// </summary>
 /// <param name="TopK">Из скольких лучших вариантов выбирать.</param>
-/// <param name="Delta">Насколько вариант может отставать от лучшего, чтобы попасть в выбор: 0.1 — на 10 %.</param>
+/// <param name="Delta">Насколько вариант может отставать от лучшего, чтобы попасть в круг выбора: 0.4 — на 40 %.</param>
+/// <param name="KeepDelta">Насколько текущее намерение может отставать от лучшего, чтобы голубь при
+/// плановом пересмотре и прерывании остался при нём; не больше <paramref name="Delta"/>.</param>
+/// <param name="Sharpness">Острота розыгрыша: вес варианта — оценка в этой степени; 1 — пропорционально оценке.</param>
 /// <param name="Momentum">Надбавка к оценке текущего намерения, пока оно не завершилось.</param>
 /// <param name="TravelCostScale">Время пути, которое считается «далеко» (вход 1).</param>
 public sealed record BehaviorConfig(
     int TopK,
     double Delta,
+    double KeepDelta,
+    int Sharpness,
     double Momentum,
     TimeSpan TravelCostScale,
     IReadOnlyList<IntentDefinition> Intents)
@@ -121,6 +126,16 @@ public sealed record BehaviorConfig(
         if (Delta is < 0.0 or >= 1.0 || double.IsNaN(Delta))
         {
             problems.Add($"delta = {Delta}, нужно 0 ≤ delta < 1");
+        }
+
+        if (KeepDelta < 0.0 || KeepDelta > Delta || double.IsNaN(KeepDelta))
+        {
+            problems.Add($"keepDelta = {KeepDelta}, нужно 0 ≤ keepDelta ≤ delta");
+        }
+
+        if (Sharpness < 1)
+        {
+            problems.Add($"sharpness = {Sharpness}, нужно не меньше 1");
         }
 
         if (Momentum is < 0.0 or > 2.0 || double.IsNaN(Momentum))
