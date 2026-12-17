@@ -14,7 +14,7 @@ public sealed record PetWriteFailure(Exception Error, int Attempt, bool WillRetr
 /// <summary>Повтор неудачного сохранения и ограничение журнала.</summary>
 /// <param name="FirstRetry">Пауза перед первым повтором; дальше она удваивается до <paramref name="LongestRetry"/>.</param>
 /// <param name="Retention">Как ограничивать журнал на диске (#17); <c>null</c> — не ограничивать.</param>
-/// <param name="TrimEvery">Журнал усекается после каждого такого числа удачных сохранений.</param>
+/// <param name="TrimEvery">Журнал усекается после первого удачного сохранения и после каждого N-го.</param>
 public sealed record PetWriterOptions(TimeSpan FirstRetry, TimeSpan LongestRetry, JournalRetention? Retention = null, int TrimEvery = 60)
 {
     public static PetWriterOptions Default { get; } = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), JournalRetention.Default);
@@ -53,7 +53,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
     private SimulationSnapshot? _latest;
     private long _confirmed;
     private Exception? _stopped;
-    private int _savesSinceTrim;
+    private long _successfulSaves;
 
     /// <summary>Писатель в базу SQLite; журнал усекается по <see cref="PetWriterOptions.Retention"/>.</summary>
     public BackgroundPetWriter(SqlitePetStore store, PetId petId, PetWriterOptions? options = null)
@@ -274,16 +274,22 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
 
     /// <summary>
     /// Ограничение журнала — отдельной транзакцией после сохранения, в том же фоновом потоке.
-    /// Неудача не останавливает запись: усечение повторится через <see cref="PetWriterOptions.TrimEvery"/> сохранений.
+    /// Неудача не останавливает запись. Следующая попытка пройдёт по расписанию.
     /// </summary>
     private async Task TrimIfDueAsync()
     {
-        if (_trim is null || _options.Retention is not { } retention || ++_savesSinceTrim < _options.TrimEvery)
+        if (_trim is null || _options.Retention is not { } retention)
         {
             return;
         }
 
-        _savesSinceTrim = 0;
+        // Короткие сеансы могут ни разу не дойти до TrimEvery (#104).
+        _successfulSaves++;
+        if (_successfulSaves != 1 && _successfulSaves % Math.Max(1, _options.TrimEvery) != 0)
+        {
+            return;
+        }
+
         try
         {
             await _trim(retention).ConfigureAwait(false);
