@@ -120,6 +120,72 @@ public sealed class BackgroundWriterTests
         Assert.Equal(1, store.Attempts);
     }
 
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(0, 2, 0)]
+    [InlineData(long.MaxValue, 2, 2)]
+    public async Task FirstSaveOfEachSession_TrimsJournalAndKeepsReplayableTail(long maxBytes, int maxAgeSeconds, int expectedEntries)
+    {
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var simulation = new PigeonSimulation(Seed, SimulationOptions.Desktop);
+        var options = PetWriterOptions.Default with
+        {
+            Retention = new JournalRetention(maxBytes, TimeSpan.FromSeconds(maxAgeSeconds)),
+            TrimEvery = 3,
+        };
+
+        // Каждый запуск длится одну секунду и успевает записать только один снимок (#104).
+        for (var i = 0; i < 6; i++)
+        {
+            await using var writer = new BackgroundPetWriter(store, Pet, options);
+            var saved = simulation.JournalLength;
+            simulation.Submit(new UserPoked());
+            simulation.RunTicks(10);
+            writer.Enqueue(simulation.CreateSnapshot(), simulation.GetJournalFrom(saved));
+            await writer.FlushAsync();
+            Assert.Equal(simulation.JournalLength, writer.ConfirmedLength);
+        }
+
+        // По одному входу за секунду. Нулевой предел размера оставляет только последний снимок.
+        var oldest = (await store.LoadOldestAsync(Pet, token))!;
+        Assert.Equal(simulation.Tick - (10 * expectedEntries), oldest.Tick);
+        Assert.Equal(6, await store.GetLengthAsync(Pet, token));
+        var tail = await store.ReadAsync(Pet, 0, token).ToListAsync(token);
+        Assert.Equal(expectedEntries, tail.Count);
+        Assert.Equal(simulation.ComputeStateHash(), PigeonSimulation.ReplayFrom(oldest, tail, simulation.Tick).ComputeStateHash());
+    }
+
+    [Fact]
+    public async Task FailedFirstTrim_LeavesSaveConfirmedAndRetriesOnSchedule()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = new PigeonSimulation(Seed, SimulationOptions.Desktop);
+        var options = PetWriterOptions.Default with { TrimEvery = 3 };
+        var attempts = 0;
+        await using var writer = new BackgroundPetWriter(store, store, Pet, options, Task.Delay,
+            _ => ++attempts == 1 ? throw new IOException() : ValueTask.CompletedTask);
+        PetWriteFailure? failure = null;
+        writer.Failed += (_, error) => failure = error;
+
+        foreach (var expectedAttempts in new[] { 1, 1, 2, 2, 2, 3 })
+        {
+            var saved = simulation.JournalLength;
+            simulation.Submit(new UserPoked());
+            simulation.RunTicks(10);
+            writer.Enqueue(simulation.CreateSnapshot(), simulation.GetJournalFrom(saved));
+            await writer.FlushAsync();
+            Assert.Equal(simulation.JournalLength, writer.ConfirmedLength);
+            Assert.Equal(expectedAttempts, attempts);
+        }
+
+        Assert.NotNull(failure);
+        Assert.True(failure.WillRetry);
+        Assert.IsType<IOException>(failure.Error);
+    }
+
     [Fact]
     public async Task Journal_IsTrimmedEverySoManySaves()
     {
