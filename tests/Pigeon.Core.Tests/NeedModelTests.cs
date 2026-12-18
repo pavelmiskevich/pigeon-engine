@@ -63,7 +63,7 @@ public sealed class NeedModelTests
         var average = Run(Needs.None, Average, NeedEffects.Active, minute);
 
         Assert.Equal(3.0, sluggish.Fatigue / energetic.Fatigue, 1e-6);
-        Assert.Equal(1.5, curious.Boredom / average.Boredom, 1e-6);
+        Assert.Equal(1.8, curious.Boredom / average.Boredom, 1e-6);
         Assert.Equal(1.5, social.Attention / average.Attention, 1e-6);
         Assert.Equal(0.5, independent.Attention / average.Attention, 1e-6);
     }

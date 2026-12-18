@@ -8,7 +8,8 @@ namespace Pigeon.Core;
 /// Значения по умолчанию подобраны под Desktop: активный голубь устаёт до <c>urgent</c> примерно
 /// за 28 минут и отдыхает несколько минут, скука доходит до <c>urgent</c> за 14 минут, а
 /// потребность во внимании — за 42 минуты без взаимодействия. Средний трейт (50) скорость не
-/// меняет, крайние значения меняют её в полтора раза в ту или другую сторону.
+/// меняет, крайние значения меняют её в полтора раза в ту или другую сторону, а скуку — в 1,8
+/// раза (#93).
 /// </remarks>
 public sealed record NeedModel
 {
@@ -92,7 +93,7 @@ public sealed record NeedModel
 
     private static double FatigueFactor(Personality p) => 1.0 - 0.5 * Personality.Centered(p.Energy);
 
-    private static double BoredomFactor(Personality p) => 1.0 + 0.5 * Personality.Centered(p.Curiosity);
+    private static double BoredomFactor(Personality p) => 1.0 + 0.8 * Personality.Centered(p.Curiosity);
 
     private static double AttentionFactor(Personality p) =>
         (1.0 + 0.5 * Personality.Centered(p.Sociability)) * (1.0 - 0.5 * Personality.Centered(p.Independence));

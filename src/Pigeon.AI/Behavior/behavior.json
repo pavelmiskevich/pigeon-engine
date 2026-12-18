@@ -6,6 +6,11 @@
 //   разыгрываются с весом «оценка в степени sharpness» (целое ≥ 1; 1 — пропорционально оценке).
 //   Текущее намерение при плановом пересмотре и прерывании остаётся, только если оно не хуже
 //   лучшего больше чем на keepDelta (≤ delta); momentum — его надбавка к оценке.
+//   delta широкая (#93): в круг почти всё попадает, и выбор делает острота sharpness, а
+//   удержание текущего намерения измеряется отдельным порогом keepDelta.
+//
+// Скука (#93) не стоит у предела: спокойные занятия снимают её понемногу (wander, rest, groom),
+// explore и relocate — быстро; скорость роста скуки от характера задаёт NeedModel.
 //
 // consideration: input — что измеряем; curve — constant | linear | smoothstep | power;
 //   вход x переводится в t = (x − from) / (to − from) в пределах 0..1, затем в min..max.
@@ -27,10 +32,10 @@
 // Изменение значений меняет эталонный хеш симуляции (ADR-0016).
 {
   "selection": {
-    "topK": 3,
-    "delta": 0.1,
+    "topK": 10,
+    "delta": 0.9,
     "keepDelta": 0.1,
-    "sharpness": 1,
+    "sharpness": 4,
     "momentum": 0.25,
     "travelCostScaleSeconds": 60
   },
@@ -43,7 +48,7 @@
       "traits": { "energy": 0.3 },
       "durationSeconds": [30, 90],
       "cooldownSeconds": 0,
-      "needs": { "fatigue": 1.0, "boredom": 1.0, "attention": 1.0 }
+      "needs": { "fatigue": 1.0, "boredom": 0.6, "attention": 1.0 }
     },
     "rest": {
       "considerations": [
@@ -53,7 +58,7 @@
       "mood": { "arousal": -0.3 },
       "durationSeconds": [60, 180],
       "cooldownSeconds": 120,
-      "needs": { "fatigue": -0.3, "boredom": 1.0, "attention": 1.0 }
+      "needs": { "fatigue": -0.3, "boredom": 0.8, "attention": 1.0 }
     },
     "sleep": {
       "considerations": [
@@ -73,22 +78,22 @@
       "traits": { "calmness": 0.3 },
       "durationSeconds": [20, 45],
       "cooldownSeconds": 300,
-      "needs": { "fatigue": 0.4, "boredom": 0.5, "attention": 1.0 }
+      "needs": { "fatigue": 0.4, "boredom": -1.2, "attention": 1.0 }
     },
     "explore": {
       "targets": ["pointOfInterest", "perchSpot", "restSpot"],
       "visitsTarget": true,
-      "novelty": 0.25,
+      "novelty": 0.7,
       "considerations": [
-        { "input": "need.boredom", "curve": "smoothstep", "from": 0.1, "to": 0.7, "min": 0.15, "max": 1.0 },
+        { "input": "need.boredom", "curve": "smoothstep", "from": 0.15, "to": 0.6, "min": 0.1, "max": 1.0 },
         { "input": "target.attractiveness", "curve": "linear", "min": 0.4, "max": 1.0 },
         { "input": "target.risk", "curve": "linear", "from": 1.0, "to": 0.0, "min": 0.1, "max": 1.0 },
         { "input": "target.travel", "curve": "linear", "from": 1.0, "to": 0.0, "min": 0.5, "max": 1.0 }
       ],
       "traits": { "curiosity": 0.6, "boldness": 0.2 },
       "durationSeconds": [40, 120],
-      "cooldownSeconds": 90,
-      "needs": { "fatigue": 1.3, "boredom": -2.5, "attention": 1.0 }
+      "cooldownSeconds": 60,
+      "needs": { "fatigue": 1.3, "boredom": -2.0, "attention": 1.0 }
     },
     "observe": {
       "targets": ["pointOfInterest", "attentionTarget"],
@@ -145,17 +150,17 @@
     "relocate": {
       "targets": ["territoryZone"],
       "visitsTarget": true,
-      "novelty": 0.25,
-      "homeAttachment": 0.3,
+      "novelty": 0.2,
+      "homeAttachment": 0.1,
       "considerations": [
-        { "input": "need.boredom", "curve": "smoothstep", "from": 0.1, "to": 0.6, "min": 0.2, "max": 1.0 },
-        { "input": "target.attractiveness", "curve": "linear", "min": 0.4, "max": 1.0 },
+        { "input": "need.boredom", "curve": "smoothstep", "from": 0.35, "to": 0.95, "min": 0.6, "max": 1.0 },
+        { "input": "target.attractiveness", "curve": "linear", "min": 0.083, "max": 0.213 },
         { "input": "target.travel", "curve": "linear", "from": 1.0, "to": 0.0, "min": 0.5, "max": 1.0 },
         { "input": "need.fatigue", "curve": "linear", "from": 0.9, "to": 0.4, "min": 0.2, "max": 1.0 }
       ],
-      "traits": { "curiosity": 0.3, "energy": 0.3, "boldness": 0.2 },
+      "traits": { "curiosity": 0.2, "energy": 0.3, "boldness": 0.2 },
       "durationSeconds": [20, 40],
-      "cooldownSeconds": 600,
+      "cooldownSeconds": 1500,
       "needs": { "fatigue": 2.0, "boredom": -2.0, "attention": 1.0 }
     },
     "flee": {

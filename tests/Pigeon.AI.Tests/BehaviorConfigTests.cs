@@ -26,8 +26,10 @@ public sealed class BehaviorConfigTests
 
         Assert.Empty(config.Problems());
         Assert.Equal(Enum.GetValues<IntentKind>(), config.Intents.Select(i => i.Kind));
-        Assert.Equal(3, config.TopK);
-        Assert.Equal(0.1, config.Delta);
+        Assert.Equal(10, config.TopK);
+        Assert.Equal(0.9, config.Delta);
+        Assert.Equal(0.1, config.KeepDelta);
+        Assert.Equal(4, config.Sharpness);
         Assert.False(config.Find(IntentKind.Rest)!.HasTarget);
         Assert.Equal([AffordanceKind.AttentionTarget], config.Find(IntentKind.SeekAttention)!.Targets);
     }
@@ -153,8 +155,8 @@ public sealed class BehaviorConfigTests
         Assert.Equal(
             [IntentKind.Explore, IntentKind.Relocate],
             config.Intents.Where(i => i.NoveltyWeight != 0).Select(i => i.Kind));
-        Assert.Equal(0.25, config.Find(IntentKind.Relocate)!.NoveltyWeight);
-        Assert.Equal(0.25, config.Find(IntentKind.Explore)!.NoveltyWeight);
+        Assert.Equal(0.2, config.Find(IntentKind.Relocate)!.NoveltyWeight);
+        Assert.Equal(0.7, config.Find(IntentKind.Explore)!.NoveltyWeight);
     }
 
     [Theory]
@@ -181,7 +183,7 @@ public sealed class BehaviorConfigTests
         var config = BehaviorConfig.Default;
 
         Assert.Equal([IntentKind.Relocate], config.Intents.Where(i => i.HomeAttachmentWeight != 0).Select(i => i.Kind));
-        Assert.Equal(0.3, config.Find(IntentKind.Relocate)!.HomeAttachmentWeight);
+        Assert.Equal(0.1, config.Find(IntentKind.Relocate)!.HomeAttachmentWeight);
     }
 
     [Theory]
