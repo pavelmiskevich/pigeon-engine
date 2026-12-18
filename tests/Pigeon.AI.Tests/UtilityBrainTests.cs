@@ -254,8 +254,8 @@ public sealed class UtilityBrainTests
         var known = Option(options, IntentKind.Relocate, KnownMonitor);
         var fresh = Option(options, IntentKind.Relocate, NewMonitor);
         Assert.True(fresh.Score > known.Score);
-        Assert.Equal(1.25 / (1.0 + 0.25 * (2.0 * 0.1 - 1.0)), fresh.Score / known.Score, 1e-12);
-        Assert.Equal(1.25, fresh.Factors.Single(f => f.Key == UtilityBrain.NoveltyFactor).Value);
+        Assert.Equal(1.2 / (1.0 + 0.2 * (2.0 * 0.1 - 1.0)), fresh.Score / known.Score, 1e-12);
+        Assert.Equal(1.2, fresh.Factors.Single(f => f.Key == UtilityBrain.NoveltyFactor).Value);
         Assert.Contains(fresh.LeadingFactors(10), f => f.Key == UtilityBrain.NoveltyFactor);
         Assert.DoesNotContain(known.LeadingFactors(10), f => f.Key == UtilityBrain.NoveltyFactor);
     }
@@ -308,10 +308,10 @@ public sealed class UtilityBrainTests
     }
 
     [Theory]
-    [InlineData(0.9, 0, 0.975)]   // дом знаком так же, как цель: робкого почти не тянет на чужой монитор
-    [InlineData(0.1, 0, 1.175)]   // на новом месте робкого тянет обратно в знакомое
-    [InlineData(0.1, 100, 0.825)] // а любопытного — нет
-    [InlineData(0.9, 100, 1.025)]
+    [InlineData(0.9, 0, 0.98)]   // дом знаком так же, как цель: робкого почти не тянет на чужой монитор
+    [InlineData(0.1, 0, 1.14)]   // на новом месте робкого тянет обратно в знакомое
+    [InlineData(0.1, 100, 0.86)] // а любопытного — нет
+    [InlineData(0.9, 100, 1.02)]
     public void NoveltyOfAnotherTerritory_IsRelativeToHome(double home, int traits, double expected)
     {
         var pigeon = PigeonState.FromSnapshot(Pigeon(Personality.Average with { Curiosity = traits, Boldness = traits }, new Needs(0.2, 0.6, 0.1)).ToSnapshot() with
@@ -325,8 +325,8 @@ public sealed class UtilityBrainTests
     }
 
     [Theory]
-    [InlineData(0, 1.0, 0.7)]
-    [InlineData(0, 0.5, 0.85)]
+    [InlineData(0, 1.0, 0.9)]
+    [InlineData(0, 0.5, 0.95)]
     [InlineData(50, 1.0, 1.0)]
     [InlineData(100, 1.0, 1.0)]
     public void HomeAttachment_HoldsTheTimidAtAFamiliarHome(int traits, double home, double expected)
@@ -354,7 +354,7 @@ public sealed class UtilityBrainTests
         var factors = Option(Brain.Score(pigeon, [HomePerch, KnownMonitor], new IntentCooldowns(), 0, 0, false), IntentKind.Relocate, KnownMonitor).Factors;
 
         Assert.Equal(1.0, factors.Single(f => f.Key == UtilityBrain.HomeFactor).Value);
-        Assert.Equal(1.2, factors.Single(f => f.Key == UtilityBrain.NoveltyFactor).Value, 1e-12);
+        Assert.Equal(1.16, factors.Single(f => f.Key == UtilityBrain.NoveltyFactor).Value, 1e-12);
     }
 
     [Fact]

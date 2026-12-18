@@ -53,37 +53,6 @@ public sealed class TwoMonitorLifeTests
         Assert.Contains(host.Simulation.Pigeon.Memory.Entries, e => !e.Territory);
     }
 
-    [Theory]
-    [InlineData(21UL)]
-    [InlineData(5UL)]
-    public void TheCuriousFliesOffAtOnce_TheTimidStaysAtHome(ulong seed)
-    {
-        var curious = new TwoMonitorHost(new FakeDesktop { Topology = FakeDesktop.TwoMonitors() }, seed, Personality.Average with { Curiosity = 100, Boldness = 100 });
-        var timid = new TwoMonitorHost(new FakeDesktop { Topology = FakeDesktop.TwoMonitors() }, seed, Personality.Average with { Curiosity = 0, Boldness = 0 });
-
-        curious.Run(3 * TicksPerHour);
-        timid.Run(3 * TicksPerHour);
-
-        Assert.True(FirstFlight(curious) < TicksPerHour / 6, $"первый перелёт любопытного: {FirstFlight(curious)}");
-        Assert.DoesNotContain(timid.Simulation.LifeStory, e => e.Kind == LifeEventKind.FirstMultiMonitorTransition);
-    }
-
-    [Theory]
-    [InlineData(21UL)]
-    [InlineData(5UL)]
-    public void TheTimidSettlesAtHome_AndGetsAFavoriteMonitor(ulong seed)
-    {
-        var curious = new TwoMonitorHost(new FakeDesktop { Topology = FakeDesktop.TwoMonitors() }, seed, Personality.Average with { Curiosity = 100, Boldness = 100 });
-        var timid = new TwoMonitorHost(new FakeDesktop { Topology = FakeDesktop.TwoMonitors() }, seed, Personality.Average with { Curiosity = 0, Boldness = 0 });
-
-        curious.Run(24 * TicksPerHour);
-        timid.Run(24 * TicksPerHour);
-
-        Assert.Contains(timid.Simulation.LifeStory, e => e.Kind == LifeEventKind.FirstFavoriteTerritory);
-        Assert.DoesNotContain(curious.Simulation.LifeStory, e => e.Kind == LifeEventKind.FirstFavoriteTerritory);
-        Assert.True(curious.Landings.Count > timid.Landings.Count, $"перелёты: любопытный {curious.Landings.Count}, робкий {timid.Landings.Count}");
-    }
-
     [Fact]
     public void UnpluggedMonitor_StartlesThePigeonAndDropsItOntoTheOtherOne()
     {
@@ -109,8 +78,4 @@ public sealed class TwoMonitorLifeTests
         Assert.Equal(remaining, host.Locomotion.Body.Monitor);
         Assert.False(host.Locomotion.Body.IsAirborne);
     }
-
-    /// <summary>Тик первого перелёта на другой монитор — по хронике.</summary>
-    private static long FirstFlight(TwoMonitorHost host) =>
-        Assert.Single(host.Simulation.LifeStory, e => e.Kind == LifeEventKind.FirstMultiMonitorTransition).Tick;
 }

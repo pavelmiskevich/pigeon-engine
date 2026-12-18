@@ -34,7 +34,11 @@ internal sealed record RhythmRun(
     double MinFatigueAtSleep,
     long LongestSameIntentTicks,
     IntentKind LongestSameIntent,
-    IReadOnlyDictionary<IntentKind, int> Starts);
+    IReadOnlyDictionary<IntentKind, int> Starts,
+    IReadOnlyDictionary<IntentKind, long> Ticks)
+{
+    public long? FavoriteTick { get; init; }
+}
 
 /// <summary>Замер суточного ритма голубя на двух мониторах (#93).</summary>
 internal static class CharacterRhythm
@@ -57,6 +61,7 @@ internal static class CharacterRhythm
         var flees = 0;
         var minFatigueAtSleep = double.PositiveInfinity;
         var starts = new Dictionary<IntentKind, int>();
+        var spent = new Dictionary<IntentKind, long>();
         IntentKind? previous = null;
         long previousStart = -1;
         long run = 0;
@@ -67,6 +72,7 @@ internal static class CharacterRhythm
         {
             var pigeon = h.Simulation.Pigeon;
             boredom += pigeon.Needs.Boredom;
+            spent[pigeon.Intent] = spent.GetValueOrDefault(pigeon.Intent) + 1;
 
             if (pigeon.IntentStartedTick != previousStart || pigeon.Intent != previous)
             {
@@ -111,7 +117,11 @@ internal static class CharacterRhythm
             minFatigueAtSleep,
             longest,
             longestIntent,
-            starts);
+            starts,
+            spent)
+        {
+            FavoriteTick = story.FirstOrDefault(e => e.Kind == LifeEventKind.FirstFavoriteTerritory)?.Tick,
+        };
     }
 
     public static string Report(IEnumerable<RhythmRun> runs)
@@ -121,9 +131,11 @@ internal static class CharacterRhythm
         {
             text.Append(CultureInfo.InvariantCulture, $"{r.Character,-8} seed {r.Seed,2}: boredom {r.MeanBoredom:F3}, flights {r.Flights,3}, ");
             text.Append(CultureInfo.InvariantCulture, $"first {(r.FirstFlightTick is { } t ? (t / 36_000.0).ToString("F2", CultureInfo.InvariantCulture) + " h" : "—")}, ");
-            text.Append(CultureInfo.InvariantCulture, $"favorite {r.HasFavorite}, flees {r.Flees}, sleep fatigue ≥ {r.MinFatigueAtSleep:F2}, ");
+            text.Append(CultureInfo.InvariantCulture, $"favorite {(r.FavoriteTick is { } f ? (f / 36_000.0).ToString("F2", CultureInfo.InvariantCulture) + " h" : "—")}, flees {r.Flees}, sleep fatigue ≥ {r.MinFatigueAtSleep:F2}, ");
             text.Append(CultureInfo.InvariantCulture, $"longest {r.LongestSameIntent} {r.LongestSameIntentTicks / 600.0:F1} min; starts ");
             text.AppendLine(string.Join(", ", r.Starts.OrderBy(p => p.Key).Select(p => $"{p.Key} {p.Value}")));
+            text.Append("    time: ");
+            text.AppendLine(string.Join(", ", r.Ticks.OrderBy(p => p.Key).Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Key} {100.0 * p.Value / r.Ticks.Values.Sum():F1}% ({p.Value / (double)r.Starts.GetValueOrDefault(p.Key, 1) / 10.0:F0} s)"))));
         }
 
         return text.ToString();
@@ -131,12 +143,12 @@ internal static class CharacterRhythm
 }
 
 /// <summary>
-/// Шесть суточных прогонов (три характера, сиды 21 и 5) — один раз на класс тестов. Если задана
+/// 24 суточных прогона (три характера × восемь сидов) — один раз на класс тестов. Если задана
 /// переменная окружения <c>PIGEON_RHYTHM_REPORT</c>, таблица пишется в этот файл.
 /// </summary>
 public sealed class RhythmFixture
 {
-    public static readonly ulong[] Seeds = [21, 5];
+    public static readonly ulong[] Seeds = [21, 5, 1, 2, 3, 7, 11, 42];
 
     public RhythmFixture()
     {
