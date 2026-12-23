@@ -113,12 +113,19 @@ public sealed class ScaleTransition(TimeSpan duration)
             throw new InvalidOperationException("Масштаб ещё не задан.");
         }
 
-        var t = duration <= TimeSpan.Zero ? 1.0 : Math.Clamp((now - _start) / duration, 0.0, 1.0);
+        // Конец перехода — точно цель: из-за округления IEEE-754 интерполяция при eased == 1.0
+        // не всегда равна цели, и переход никогда бы не завершался (#113).
+        if (duration <= TimeSpan.Zero || now - _start >= duration)
+        {
+            return _to;
+        }
+
+        var t = Math.Clamp((now - _start) / duration, 0.0, 1.0);
         var eased = t * t * (3.0 - 2.0 * t);
         return _from + (_to - _from) * eased;
     }
 
-    public bool IsAnimating(TimeSpan now) => _initialized && Value(now) != _to;
+    public bool IsAnimating(TimeSpan now) => _initialized && _from != _to && now - _start < duration;
 }
 
 /// <summary>Где окно относительно точки опоры и какого оно размера, в физических пикселях.</summary>
