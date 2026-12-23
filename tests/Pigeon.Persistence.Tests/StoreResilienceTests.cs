@@ -145,6 +145,82 @@ public sealed class StoreResilienceTests
         Assert.Equal(simulation.JournalLength, await store.GetLengthAsync(Pet, TestContext.Current.CancellationToken));
     }
 
+    private static readonly string[] Sidecars = ["-wal", "-shm", "-journal"];
+
+    [Fact]
+    public void Quarantine_CarriesAwayEverySidecarFileAndFreesTheDatabasePath()
+    {
+        using var db = new TestDatabase();
+        File.WriteAllText(db.Path, new string('x', 8192));
+        foreach (var suffix in Sidecars)
+        {
+            File.WriteAllText(db.Path + suffix, "isporchennye dannye");
+        }
+
+        var quarantine = SqlitePetStore.Quarantine(db.Path, new FixedClock(Now));
+
+        Assert.Equal(db.Path + ".corrupt-20261120-080000", quarantine);
+        Assert.False(File.Exists(db.Path), "путь базы освобождён — на него встаёт резервная копия");
+        foreach (var suffix in Sidecars)
+        {
+            Assert.False(File.Exists(db.Path + suffix), $"{suffix} не должен остаться рядом с восстановленной базой");
+            Assert.True(File.Exists(quarantine + suffix), $"{suffix} испорченной базы отложен вместе с ней");
+        }
+    }
+
+    [Fact]
+    public async Task Restoration_LeavesNoStaleRollbackJournalBesideTheRestoredDatabase()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        new SqliteBackupRotator(db.Path, backups).CreateBackup(Now);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+        var journal = db.Path + "-journal";
+        await File.WriteAllTextAsync(journal, "stale rollback journal", TestContext.Current.CancellationToken);
+
+        // SQLite может сам свернуть невалидный hot-journal при открытии; важнее другое — ни в коем
+        // случае он не должен дожить до восстановленной копии и накатить на неё старые страницы.
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.False(File.Exists(journal), "журнал отката испорченной базы не должен оставаться рядом с восстановленной");
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+    }
+
+    [Fact]
+    public async Task SecondRestorationInOneSecond_QuarantinesUnderAUniqueNameByTheGivenClock()
+    {
+        using var db = new TestDatabase();
+        var backups = Path.Combine(db.Directory, "backups");
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        new SqliteBackupRotator(db.Path, backups).CreateBackup(Now);
+        var clock = new FixedClock(Now);
+
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+        var first = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups, Clock: clock), TestContext.Current.CancellationToken);
+        Assert.Equal(db.Path + ".corrupt-20261120-080000", first.OpenReport.QuarantinedTo);
+
+        // Второй сбой в ту же секунду по тем же часам: имя карантина занято, база не должна потеряться.
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+        var second = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups, Clock: clock), TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(first.OpenReport.QuarantinedTo, second.OpenReport.QuarantinedTo);
+        Assert.StartsWith(db.Path + ".corrupt-20261120-080000", second.OpenReport.QuarantinedTo);
+        Assert.True(File.Exists(first.OpenReport.QuarantinedTo), "первый карантин остался цел");
+        Assert.True(File.Exists(second.OpenReport.QuarantinedTo), "второй карантин создан");
+        Assert.Equal(simulation.Tick, (await second.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+    }
+
+    /// <summary>Часы, стоящие на заданном моменте: имя карантина предсказуемо в тесте.</summary>
+    private sealed class FixedClock(DateTimeOffset instant) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => instant;
+    }
+
     /// <summary>Питомец живёт и сохраняется каждые 1000 тиков, как в продукте.</summary>
     private static async Task<(SqlitePetStore Store, PigeonSimulation Simulation)> LiveAsync(string path, int saves)
     {
