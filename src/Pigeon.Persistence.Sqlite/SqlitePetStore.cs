@@ -74,7 +74,7 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
                     corruption);
             }
 
-            var quarantine = Quarantine(databasePath);
+            var quarantine = Quarantine(databasePath, options.Clock ?? TimeProvider.System);
             File.Copy(backup, databasePath);
             var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
             return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, backup, quarantine), options.Clock ?? TimeProvider.System);
@@ -454,12 +454,24 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     private static DateTimeOffset ParseTime(string text) =>
         new(DateTime.ParseExact(text, "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal), TimeSpan.Zero);
 
-    /// <summary>Откладывает испорченную базу и её WAL рядом под именем с временем; возвращает путь.</summary>
-    private static string Quarantine(string databasePath)
+    /// <summary>
+    /// Откладывает испорченную базу и её журналы (<c>-wal</c>, <c>-shm</c>, <c>-journal</c>) рядом
+    /// под именем с временем по <paramref name="clock"/>; возвращает путь. При совпадении имени
+    /// берётся следующий суффикс: база не должна теряться на полпути (#111). Горячий
+    /// <c>-journal</c>, оставленный рядом, SQLite накатил бы поверх восстановленной копии.
+    /// </summary>
+    /// <remarks>internal — тесты проверяют набор переносимых файлов без порчи настоящей базы.</remarks>
+    internal static string Quarantine(string databasePath, TimeProvider clock)
     {
-        var quarantine = databasePath + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var stamp = clock.GetUtcNow().UtcDateTime.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var quarantine = databasePath + ".corrupt-" + stamp;
+        for (var taken = 2; IsQuarantineTaken(quarantine); taken++)
+        {
+            quarantine = databasePath + ".corrupt-" + stamp + "-" + taken.ToString(CultureInfo.InvariantCulture);
+        }
+
         File.Move(databasePath, quarantine);
-        foreach (var suffix in new[] { "-wal", "-shm" })
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
         {
             if (File.Exists(databasePath + suffix))
             {
@@ -469,4 +481,10 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
 
         return quarantine;
     }
+
+    private static bool IsQuarantineTaken(string quarantine) =>
+        File.Exists(quarantine)
+        || File.Exists(quarantine + "-wal")
+        || File.Exists(quarantine + "-shm")
+        || File.Exists(quarantine + "-journal");
 }
