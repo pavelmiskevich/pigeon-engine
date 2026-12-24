@@ -207,7 +207,7 @@ src/
 web/                              TypeScript: RenderBridge, рендер, PWA
 tools/
   Pigeon.Probe/                   утилита pigeon-probe
-spikes/                           прототипы MVP-0, не переносятся в src как есть
+prototypes/                       прототипы MVP-0, не переносятся в src как есть
 tests/
   Pigeon.Common.Tests/  Pigeon.Core.Tests/  Pigeon.AI.Tests/  Pigeon.Simulation.Tests/
   Pigeon.World.Desktop.Tests/  Pigeon.World.City.Tests/  Pigeon.Persistence.Tests/

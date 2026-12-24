@@ -258,7 +258,8 @@ public sealed class DesktopWorld : IAffordanceSource
         return [.. affordances.OrderBy(a => a.Id.Value)];
     }
 
-    /// <summary>L2 нужны C1–C5; C5 и C13 берутся из того, что экран отдаёт сейчас, остальное — из пробы.</summary>
+    /// <summary>L2 нужны C1–C5; C5 берётся из того, что экран отдаёт сейчас, C13 из проверок убрана
+    /// и на уровень не влияет, остальное — из пробы.</summary>
     private DesktopLevel ComputeLevel(DesktopTopology topology)
     {
         var checks = _probed
