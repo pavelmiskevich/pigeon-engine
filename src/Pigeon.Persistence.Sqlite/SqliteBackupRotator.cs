@@ -112,20 +112,12 @@ public sealed class SqliteBackupRotator
 
     private static SqliteConnection OpenReadOnly(string databasePath)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false,
-        }.ToString());
         try
         {
-            connection.Open();
-            return connection;
+            return SqliteConnections.OpenReadOnly(databasePath);
         }
         catch (SqliteException e)
         {
-            connection.Dispose();
             throw new IOException($"Базу «{databasePath}» не открыть для копирования: {e.Message}", e);
         }
     }
