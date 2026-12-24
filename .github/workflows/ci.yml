@@ -48,11 +48,13 @@ jobs:
         run: dotnet test --solution PigeonEngine.slnx -c Release --no-build
 
       # Проба возможностей платформы (S0.3): отчёт не валит сборку, на раннере без экрана
-      # уровень будет низким. Отчёт без имени машины и пользователя.
+      # уровень будет низким. Отчёт без имени машины и пользователя. В артефакт уходит только
+      # валидный JSON: пустой или текстовый отчёт выглядит как состоявшаяся проба, а по этим
+      # артефактам заполняется docs/platform/capability-matrix.md (#66).
       - name: Capability probe
         shell: bash
         run: |
-          dotnet run --project tools/Pigeon.Probe -c Release --no-build -- --json > probe-${{ matrix.name }}.json || true
+          bash tools/ci/capability-probe.sh probe-${{ matrix.name }}
           dotnet run --project tools/Pigeon.Probe -c Release --no-build >> "$GITHUB_STEP_SUMMARY" || true
 
       # Самодостаточная сборка pigeon-probe для macOS: на macOS SDK подписывает её ad-hoc,
@@ -67,6 +69,7 @@ jobs:
           path: |
             probe-${{ matrix.name }}.json
             artifacts/probe/osx-arm64
+          # Нет валидного отчёта — нет артефакта: шаг пробы уже предупредил о несостоявшейся пробе.
           if-no-files-found: ignore
           retention-days: 30
 
@@ -120,14 +123,22 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Restore
+        run: dotnet restore PigeonEngine.slnx
+
+      - name: Build
+        run: dotnet build PigeonEngine.slnx -c Release --no-restore
+
+      # То же поведение, что у пробы в job `build`: тот же скрипт, сборка сделана заранее (#66).
       - name: Capability probe
         shell: bash
         run: |
-          dotnet run --project tools/Pigeon.Probe -c Release -- --json > probe-windows-10-base.json
-          dotnet run --project tools/Pigeon.Probe -c Release --no-build >> "$GITHUB_STEP_SUMMARY"
+          bash tools/ci/capability-probe.sh probe-windows-10-base
+          dotnet run --project tools/Pigeon.Probe -c Release --no-build >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@v4
         with:
           name: probe-windows-10-base
           path: probe-windows-10-base.json
+          if-no-files-found: ignore
           retention-days: 30
