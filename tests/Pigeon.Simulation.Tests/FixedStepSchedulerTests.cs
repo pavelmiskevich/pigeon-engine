@@ -37,6 +37,42 @@ public sealed class FixedStepSchedulerTests
         Assert.Throws<ArgumentOutOfRangeException>(() => scheduler.Advance(TimeSpan.FromTicks(-1)));
     }
 
+    /// <summary>
+    /// Граничный случай публичного API (#107): каждый интервал допустим, но их сумма не влезает
+    /// в <see cref="long"/> — число тиков уходило отрицательным.
+    /// </summary>
+    [Fact]
+    public void Advance_SumsDeltasWithoutOverflow()
+    {
+        var options = SimulationOptions.Desktop;
+        var scheduler = new FixedStepScheduler(options);
+
+        scheduler.Advance(TimeSpan.FromTicks(1));
+        var result = scheduler.Advance(TimeSpan.MaxValue);
+
+        Int128 total = (Int128)TimeSpan.MaxValue.Ticks + 1;
+        Assert.Equal(options.MaxTicksPerAdvance, result.TicksToRun);
+        Assert.Equal((long)(total / options.Step.Ticks - options.MaxTicksPerAdvance), result.TicksDropped);
+        Assert.True(result.Alpha >= 0 && result.Alpha < 1, $"Доля шага вне 0..1: {result.Alpha}");
+        Assert.True(scheduler.Accumulated < options.Step, $"Остаток не меньше шага: {scheduler.Accumulated}");
+    }
+
+    /// <summary>После гигантского кадра обычный кадр должен сосчитать ровно свой шаг и вернуть тот же остаток.</summary>
+    [Fact]
+    public void Advance_KeepsTheRemainderAfterAHugeFrame()
+    {
+        var options = SimulationOptions.Desktop;
+        var scheduler = new FixedStepScheduler(options);
+        scheduler.Advance(TimeSpan.FromTicks(1));
+        scheduler.Advance(TimeSpan.MaxValue);
+        var remainder = scheduler.Accumulated;
+
+        var next = scheduler.Advance(options.Step);
+
+        Assert.Equal(1, next.TicksToRun);
+        Assert.Equal(remainder, scheduler.Accumulated);
+    }
+
     [Fact]
     public void Options_AreValidated()
     {
