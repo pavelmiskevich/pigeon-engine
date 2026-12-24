@@ -91,6 +91,41 @@ public sealed class StoreResilienceTests
     }
 
     [Fact]
+    public async Task DamagedDataPages_AreRestoredFromTheLatestBackup()
+    {
+        // Заголовок страницы 1 цел, данные битые: открытие обязано это заметить и восстановить
+        // базу из копии, иначе хост падает на первой же загрузке питомца (#110).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var backup = new SqliteBackupRotator(db.Path, backups).CreateBackup(Now);
+        TestDatabase.DamageDataPages(db.Path);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(backup, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+    }
+
+    [Fact]
+    public async Task DamagedDataPagesWithoutBackups_AreAClearError()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 400);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        TestDatabase.DamageDataPages(db.Path);
+
+        var error = await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
+            await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(Path.Combine(db.Directory, "backups")), TestContext.Current.CancellationToken));
+
+        Assert.Contains(db.Path, error.Message, StringComparison.Ordinal);
+        Assert.IsType<SqliteException>(error.InnerException);
+    }
+
+    [Fact]
     public async Task TrimmingBySize_KeepsTheLoadedStateAndReplayFromTheOldestSnapshot()
     {
         using var db = new TestDatabase();

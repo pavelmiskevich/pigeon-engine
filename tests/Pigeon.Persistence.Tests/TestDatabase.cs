@@ -6,6 +6,8 @@ namespace Pigeon.Persistence.Tests;
 /// <summary>Временный каталог с базой; удаляется после теста.</summary>
 internal sealed class TestDatabase : IDisposable
 {
+    private const int PageSize = 4096;
+
     public TestDatabase()
     {
         Directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pigeon-tests", Guid.NewGuid().ToString("N"));
@@ -59,6 +61,22 @@ internal sealed class TestDatabase : IDisposable
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Портит все страницы после первой: заголовок базы (<c>sqlite_master</c>) остаётся целым,
+    /// данные — мусор. Так видно, что открытие проверяет не только первые 100 байт (#110).
+    /// </summary>
+    public static void DamageDataPages(string databasePath)
+    {
+        using var file = new FileStream(databasePath, FileMode.Open, FileAccess.ReadWrite);
+        var garbage = new byte[PageSize];
+        Array.Fill(garbage, byte.MaxValue);
+        file.Seek(PageSize, SeekOrigin.Begin);
+        while (file.Position < file.Length)
+        {
+            file.Write(garbage, 0, (int)Math.Min(garbage.Length, file.Length - file.Position));
+        }
     }
 
     public void Dispose()

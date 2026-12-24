@@ -82,6 +82,44 @@ internal static class TransientRetry
     }
 }
 
+/// <summary>Проверка целостности базы — при открытии и перед резервной копией (#110).</summary>
+internal static class StoreIntegrity
+{
+    private const int Corrupt = 11;
+
+    /// <summary>
+    /// Вердикт <c>PRAGMA quick_check(1)</c>: <c>"ok"</c> или первое замечание. Миграция читает только
+    /// заголовок страницы 1, поэтому без этой проверки битые страницы данных видны лишь при первой
+    /// загрузке питомца — уже за пределами восстановления из копии.
+    /// </summary>
+    public static string Verdict(SqliteConnection connection)
+    {
+        try
+        {
+            return SqliteConnections.Scalar<string>(connection, "PRAGMA quick_check(1);");
+        }
+        catch (SqliteException exception)
+        {
+            // Часть повреждений SQLite сообщает не строкой вердикта, а исключением при обходе.
+            return exception.Message;
+        }
+    }
+
+    /// <summary>
+    /// Бросает <c>SQLITE_CORRUPT</c>, если база не проходит <see cref="Verdict"/>: <see cref="SqlitePetStore.OpenAsync"/>
+    /// воспринимает это как порчу и восстанавливает питомца из резервной копии.
+    /// </summary>
+    public static void EnsureIntact(string databasePath)
+    {
+        using var connection = SqliteConnections.Open(databasePath);
+        var verdict = Verdict(connection);
+        if (!string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SqliteException($"База «{databasePath}» не прошла проверку целостности: {verdict}", Corrupt, Corrupt);
+        }
+    }
+}
+
 /// <summary>Сколько журнала хранить на диске (ТЗ §31, §37; #17).</summary>
 /// <param name="MaxBytes">Предел объёма журнала питомца — данные записей, без служебных страниц SQLite.</param>
 /// <param name="MaxAge">Снимки старше этого (по времени симуляции от последнего) удаляются, а с ними — журнал до них.</param>
