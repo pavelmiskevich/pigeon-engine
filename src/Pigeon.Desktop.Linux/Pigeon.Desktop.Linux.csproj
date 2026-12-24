@@ -6,6 +6,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Тесты проверяют геометрию рабочей области X11 без X-сервера (#102). -->
+    <InternalsVisibleTo Include="Pigeon.Desktop.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Pigeon.Common/Pigeon.Common.csproj" />
     <ProjectReference Include="../Pigeon.Core/Pigeon.Core.csproj" />
     <ProjectReference Include="../Pigeon.World.Abstractions/Pigeon.World.Abstractions.csproj" />
