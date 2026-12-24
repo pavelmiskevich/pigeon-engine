@@ -10,6 +10,9 @@
 
   <ItemGroup>
     <PackageReference Include="SkiaSharp" />
+    <!-- Нативная Skia для Linux: пакет SkiaSharp несёт только Windows и macOS, без неё на
+         Linux-раннере запекание падает при первом же рисовании кадров. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
   </ItemGroup>
 
 </Project>
