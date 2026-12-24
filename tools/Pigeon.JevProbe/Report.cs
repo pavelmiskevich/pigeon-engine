@@ -19,8 +19,9 @@ internal static class Report
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    public static string Build(IReadOnlyList<ProbeRecord> records)
+    public static string Build(IReadOnlyList<ProbeRecord> stored)
     {
+        var records = WithUnknownVariantsMarked(stored);
         var sb = new StringBuilder();
         sb.AppendLine("# Замер Jev — сводка");
         sb.AppendLine();
@@ -35,6 +36,19 @@ internal static class Report
         AppendSituationTables(sb, records);
         AppendErrors(sb, records);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Строки results.jsonl, оставленные версией до проверки ключей: в них вариант вне списка вариантов
+    /// ситуации. В отчёте такая запись — ошибка схемы: иначе сводка падала на её лидере и summary.md
+    /// не собирался вовсе (#99).
+    /// </summary>
+    private static IReadOnlyList<ProbeRecord> WithUnknownVariantsMarked(IReadOnlyList<ProbeRecord> records)
+    {
+        var scenarios = ScenarioCatalog.All.ToDictionary(s => s.Key, StringComparer.Ordinal);
+        return [.. records.Select(r => r.IsOk && r.Error is null && r.UnknownVariant(scenarios) is { } unknown
+            ? r with { Outcome = Outcomes.Schema, Error = unknown }
+            : r)];
     }
 
     private static void AppendLatency(StringBuilder sb, IReadOnlyList<ProbeRecord> records)
