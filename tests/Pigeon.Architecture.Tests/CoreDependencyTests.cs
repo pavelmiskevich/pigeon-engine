@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace Pigeon.Architecture.Tests;
 
@@ -37,6 +38,19 @@ public sealed class CoreDependencyTests
         "Microsoft.AspNetCore",
         "Avalonia",
         "SkiaSharp",
+    ];
+
+    /// <summary>
+    /// Токены исходников, нарушающие независимость ядра от ОС (ТЗ §3.2): прямой P/Invoke и
+    /// запросы о платформе. Сборки-ссылки их не ловят — атрибут живёт в исходном коде, а ссылки
+    /// на него нет; запрещён был только banned-символами, где их не перечисляли (#71).
+    /// </summary>
+    private static readonly (string Name, string Pattern)[] PlatformDependencyRules =
+    [
+        ("P/Invoke (DllImport)", @"\bDllImport\b"),
+        ("P/Invoke (LibraryImport)", @"\bLibraryImport\b"),
+        ("RuntimeInformation", @"\bRuntimeInformation\b"),
+        ("OperatingSystem", @"\bOperatingSystem\b"),
     ];
 
     public static TheoryData<string> CoreProjectNames() => new(AllowedCoreReferences.Keys);
@@ -98,4 +112,56 @@ public sealed class CoreDependencyTests
 
         Assert.True(isTrimmable, $"{projectName} должен собираться с IsTrimmable (ADR-0014).");
     }
+
+    /// <summary>
+    /// Ядро не знает об ОС (ТЗ §3.2): в его исходниках нет прямого P/Invoke и запросов о платформе —
+    /// иначе эталонные хеши симуляции разъезжаются между Windows, macOS и WASM (ADR-0016).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(CoreProjectNames))]
+    public void CoreProject_SourcesHaveNoPlatformDependencies(string projectName)
+    {
+        var project = RepositoryLayout.Project(projectName);
+        var directory = Path.GetDirectoryName(project.FullPath)!;
+
+        var violations = Directory
+            .EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
+            .Where(file => !file.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part is "bin" or "obj"))
+            .SelectMany(file => FindPlatformDependencies(File.ReadAllText(file), RepositoryLayout.RelativePath(file)))
+            .ToList();
+
+        Assert.True(violations.Count == 0,
+            $"{projectName} зависит от ОС (ТЗ §3.2): {string.Join("; ", violations)}. " +
+            "Платформенный код живёт за границей ядра — см. ADR-0013.");
+    }
+
+    /// <summary>
+    /// Скан не пустая формальность: каждое правило находит подставное нарушение, а чистый код молчит.
+    /// Без этой проверки тест выше мог бы молчать и о настоящем (#71 — проверки, которые ничего не проверяют).
+    /// </summary>
+    [Fact]
+    public void PlatformDependencyScan_FindsPlantedViolations()
+    {
+        var planted = new (string Expected, string Source)[]
+        {
+            ("P/Invoke (DllImport)", "[DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vKey);"),
+            ("P/Invoke (LibraryImport)", "[LibraryImport(\"user32.dll\")] static partial int GetCursorPos(ref Point p);"),
+            ("RuntimeInformation", "var platform = RuntimeInformation.OSDescription;"),
+            ("OperatingSystem", "if (OperatingSystem.IsWindows()) { RunNative(); }"),
+        };
+
+        foreach (var (expected, source) in planted)
+        {
+            var found = FindPlatformDependencies(source, "Pigeon.Core/Planted.cs").ToList();
+            Assert.Equal([$"{expected}: Pigeon.Core/Planted.cs:1"], found);
+        }
+
+        Assert.Empty(FindPlatformDependencies("var speed = cursor.X - previous.X;", "Pigeon.Core/Clean.cs"));
+    }
+
+    private static IEnumerable<string> FindPlatformDependencies(string source, string relativePath) =>
+        PlatformDependencyRules
+            .Select(rule => (rule.Name, Match: Regex.Match(source, rule.Pattern)))
+            .Where(x => x.Match.Success)
+            .Select(x => $"{x.Name}: {relativePath}:{source.Take(x.Match.Index).Count(c => c == '\n') + 1}");
 }
