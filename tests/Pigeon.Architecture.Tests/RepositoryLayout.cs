@@ -44,7 +44,8 @@ internal static class RepositoryLayout
     }
 
     private static IReadOnlyList<ProjectFile> LoadProjects() =>
-        new[] { "src", "tools", "tests" }
+        // Все верхние каталоги проектов решения; SolutionTests следят, чтобы список не отстал.
+        new[] { "src", "tools", "tests", "prototypes" }
             .Select(d => Path.Combine(Root, d))
             .Where(Directory.Exists)
             .SelectMany(d => Directory.EnumerateFiles(d, "*.csproj", SearchOption.AllDirectories))

@@ -39,7 +39,12 @@ public sealed class StableHasherTests
     public void Double_IsHashedByExactBits()
     {
         Assert.NotEqual(Hash(0.0), Hash(-0.0));
-        Assert.Equal(Hash(0.1 + 0.2), Hash(0.1 + 0.2));
+
+        // Эталон посчитан независимо по определению FNV-1a 64: побайтно от младшего байта
+        // IEEE 754 — 0.1 + 0.2 это 0x3FD3_3333_3333_3334, а -0.0 это 0x8000_0000_0000_0000.
+        // Прежняя строка сравнивала выражение с самим собой и проходила при любой реализации (#71).
+        Assert.Equal(0x51F8_4393_CEC5_5ED6UL, Hash(0.1 + 0.2));
+        Assert.Equal(0xA8C7_7832_2819_6045UL, Hash(-0.0));
     }
 
     [Fact]
