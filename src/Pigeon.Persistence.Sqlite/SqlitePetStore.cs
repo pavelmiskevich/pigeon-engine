@@ -35,9 +35,11 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     /// Открывает базу, при необходимости создаёт её и применяет миграции (#17). Временные ошибки
     /// (<c>SQLITE_IOERR</c>, <c>SQLITE_BUSY</c> — например, сразу после аварии, пока система
     /// освобождает файлы) повторяются с растущей паузой. Испорченная база откладывается рядом и
-    /// восстанавливается из последней резервной копии, если каталог копий задан; иначе —
-    /// <see cref="PetStoreCorruptedException"/>. Целостность проверяется <c>PRAGMA quick_check(1)</c>,
-    /// поэтому порча любой страницы, а не только заголовка, запускает восстановление (#110).
+    /// восстанавливается из резервной копии, если каталог копий задан: пригодные перебираются от
+    /// новой к старой, пока одна не встанет на место базы (#95). Пригодной копии нет —
+    /// <see cref="PetStoreCorruptedException"/>, исходные файлы остаются на месте.
+    /// Целостность проверяется <c>PRAGMA quick_check(1)</c>, поэтому порча любой страницы,
+    /// а не только заголовка, запускает восстановление (#110).
     /// </summary>
     public static ValueTask<SqlitePetStore> OpenAsync(string databasePath, StoreOpenOptions options, CancellationToken cancellationToken = default) =>
         OpenAsync(databasePath, options, Task.Delay, cancellationToken);
@@ -68,30 +70,41 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         }
         catch (SqliteException corruption) when (TransientRetry.IsCorruption(corruption))
         {
-            var backup = options.BackupDirectory is { } directory
-                ? new SqliteBackupRotator(databasePath, directory).ListBackups().FirstOrDefault()
-                : null;
-            if (backup is null)
+            var candidates = options.BackupDirectory is { } directory
+                ? new SqliteBackupRotator(databasePath, directory).ListBackups()
+                : [];
+            string? quarantine = null;
+            SqliteException? rejected = null;
+
+            // Копии перебираются от новой к старой, и на место базы встаёт первая пригодная: свежая
+            // копия может быть с битым заголовком или нулевой длины, а SQLite принимает пустой файл
+            // как новую базу — питомец начал бы жизнь заново и потерял бы снимок (#95).
+            foreach (var candidate in candidates.Where(IsUsableBackup))
             {
-                throw new PetStoreCorruptedException(
-                    $"База питомца «{databasePath}» испорчена (код SQLite {corruption.SqliteExtendedErrorCode}), резервной копии нет.",
-                    corruption);
+                quarantine ??= Quarantine(databasePath, options.Clock ?? TimeProvider.System);
+                foreach (var sidecar in new[] { "-wal", "-shm" })
+                {
+                    // После неудачной попытки на этом месте мог остаться горячий журнал копии.
+                    File.Delete(databasePath + sidecar);
+                }
+
+                File.Copy(candidate, databasePath, overwrite: true);
+                try
+                {
+                    var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
+                    return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, candidate, quarantine), options.Clock ?? TimeProvider.System);
+                }
+                catch (SqliteException corruptionOfCopy) when (TransientRetry.IsCorruption(corruptionOfCopy))
+                {
+                    rejected = corruptionOfCopy;
+                }
             }
 
-            var quarantine = Quarantine(databasePath, options.Clock ?? TimeProvider.System);
-            File.Copy(backup, databasePath);
-            try
-            {
-                var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
-                return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, backup, quarantine), options.Clock ?? TimeProvider.System);
-            }
-            catch (SqliteException stillCorrupt) when (TransientRetry.IsCorruption(stillCorrupt))
-            {
-                // quick_check на копии — новый шаг: битый файл не должен уходить в хост как рабочий.
-                throw new PetStoreCorruptedException(
-                    $"Резервная копия «{backup}» тоже испорчена (код SQLite {stillCorrupt.SqliteExtendedErrorCode}), питомец не открыт.",
-                    stillCorrupt);
-            }
+            // Пригодной копии нет: больше ничего не меняем — испорченная база (в карантине, если
+            // попытка была) и все файлы копий остаются доступными для ручного восстановления.
+            throw new PetStoreCorruptedException(
+                $"База питомца «{databasePath}» испорчена (код SQLite {corruption.SqliteExtendedErrorCode}), пригодной резервной копии нет.",
+                rejected ?? corruption);
         }
     }
 
@@ -467,6 +480,31 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
 
     private static DateTimeOffset ParseTime(string text) =>
         new(DateTime.ParseExact(text, "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal), TimeSpan.Zero);
+
+    /// <summary>
+    /// Годится ли резервная копия встать на место рабочей базы: непустой файл, который открывается
+    /// как база питомца, то есть читается и содержит схему. Нулевую длину SQLite принимает за новую
+    /// базу, и питомец начал бы жизнь заново; файл с битым заголовком открывается как
+    /// <c>SQLITE_NOTADB</c> (#95). Глубже проверяет <c>Migrate</c> при установке копии.
+    /// </summary>
+    private static bool IsUsableBackup(string candidate)
+    {
+        try
+        {
+            if (new FileInfo(candidate).Length == 0)
+            {
+                return false;
+            }
+
+            using var connection = SqliteConnections.OpenReadOnly(candidate);
+            return SqliteConnections.Scalar<int>(connection, "PRAGMA user_version;") != 0;
+        }
+        catch (Exception error) when (error is SqliteException or IOException)
+        {
+            // Битый заголовок, файл недоступен или исчез — пробуем следующую копию.
+            return false;
+        }
+    }
 
     /// <summary>
     /// Откладывает испорченную базу и её журналы (<c>-wal</c>, <c>-shm</c>, <c>-journal</c>) рядом
