@@ -72,6 +72,48 @@ public sealed class CityBlockGeneratorTests
         Assert.Throws<ArgumentOutOfRangeException>(() => grid.FloorsAt(0, -1));
     }
 
+    /// <summary>
+    /// Площадь сетки задаёт длину массива, а площадь 65536 × 65536 сворачивается в 0 при
+    /// умножении в int: генератор доходил до записи в пустой массив вместо отказа.
+    /// </summary>
+    [Fact]
+    public void GridWiderThanAnArray_IsRefusedBeforeAllocation()
+    {
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CityBlockGenerator.Generate(1, new CityGenerationSettings(65536, 65536, MaxFloors: 1, ParkOneIn: 2)));
+
+        Assert.Contains("65536", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Граница площади: ровно 2048 × 2048 кварталов проходит, на ряд больше — отказ.</summary>
+    [Fact]
+    public void GridArea_IsValidatedAgainstTheLimit()
+    {
+        new CityGenerationSettings(BlocksX: 2048, BlocksY: 2048, MaxFloors: 5, ParkOneIn: 2).Validate();
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new CityGenerationSettings(BlocksX: 2048, BlocksY: 2049, MaxFloors: 5, ParkOneIn: 2).Validate());
+        Assert.Contains(nameof(CityGenerationSettings.BlocksX), error.ParamName, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Предельная этажность завышает потолок этажности через int: 4 × 2^30 сворачивается в 0,
+    /// и в центре вырастает одноэтажный город.
+    /// </summary>
+    [Fact]
+    public void HugeMaxFloors_DoesNotCollapseTheCeiling()
+    {
+        var settings = new CityGenerationSettings(BlocksX: 5, BlocksY: 5, MaxFloors: 1 << 30, ParkOneIn: 10_000);
+
+        var grid = CityBlockGenerator.Generate(1, settings);
+
+        var center = grid.FloorsAt(2, 2);
+        Assert.InRange(center, 2, settings.MaxFloors);
+        Assert.All(
+            Enumerable.Range(0, grid.Height).SelectMany(y => Enumerable.Range(0, grid.Width).Select(x => grid.FloorsAt(x, y))),
+            floors => Assert.InRange(floors, 0, settings.MaxFloors));
+    }
+
     private static double AverageFloors(BlockGrid grid, Func<int, bool> distanceFilter)
     {
         var cx = grid.Width / 2;
