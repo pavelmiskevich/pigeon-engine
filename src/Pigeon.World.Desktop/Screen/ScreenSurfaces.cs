@@ -21,8 +21,15 @@ public enum SurfaceKind
 /// <param name="Y">Линия, на которой стоят лапы.</param>
 /// <param name="Left">Левый край, включительно.</param>
 /// <param name="Right">Правый край, не включительно.</param>
+/// <param name="Scale">Масштаб монитора; конечный и больше нуля — на него делят длину
+/// поверхности, и ∞ или NaN сделали бы насест недосягаемым или невидимым (#70).</param>
 public sealed record Surface(PlaceKey Key, SurfaceKind Kind, MonitorKey Monitor, int Y, int Left, int Right, double Scale)
 {
+    public double Scale { get; init; } =
+        double.IsFinite(Scale) && Scale > 0
+            ? Scale
+            : throw new ArgumentOutOfRangeException(nameof(Scale), Scale, $"Поверхность «{Key}»: масштаб должен быть конечным и больше нуля.");
+
     public double LogicalLength => (Right - Left) / Scale;
 }
 

@@ -101,7 +101,8 @@ public sealed class DesktopWorld : IAffordanceSource
     /// <param name="pigeon">Середина голубя; <c>null</c> — его не видно или его несут.</param>
     public bool ObserveCursor((double X, double Y)? cursor, (double X, double Y)? pigeon, TimeSpan now)
     {
-        var scale = pigeon is { } p ? MonitorAt(p.X, p.Y)?.Scale ?? 1.0 : 1.0;
+        // Масштаб под голубем попадает в знаменатели решений о курсоре: подозрительный снимок → 1.0 (#70).
+        var scale = pigeon is { } p ? ScreenScale.Normalize(MonitorAt(p.X, p.Y)?.Scale) : ScreenScale.Fallback;
         return Cursor.Observe(cursor, pigeon, scale, now);
     }
 

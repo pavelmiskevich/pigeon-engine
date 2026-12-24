@@ -67,6 +67,21 @@ public sealed record LocomotionSettings(
 {
     public static LocomotionSettings Default { get; } = new();
 
+    /// <summary>
+    /// Скорость полёта. Стоит в знаменателе длительности перелёта: нуль или NaN дали бы
+    /// ∞ секунд, то есть <see cref="OverflowException"/> при планировании пути (#70).
+    /// </summary>
+    public double FlySpeed { get; init; } =
+        double.IsFinite(FlySpeed) && FlySpeed > 0
+            ? FlySpeed
+            : throw new ArgumentOutOfRangeException(nameof(FlySpeed), FlySpeed, "Скорость полёта должна быть конечной и больше нуля.");
+
+    /// <summary>Размер рисунка на экране. Стоит в знаменателе длины шага и масштаба сцены (#70).</summary>
+    public double SizeOnScreen { get; init; } =
+        double.IsFinite(SizeOnScreen) && SizeOnScreen > 0
+            ? SizeOnScreen
+            : throw new ArgumentOutOfRangeException(nameof(SizeOnScreen), SizeOnScreen, "Размер рисунка на экране должен быть конечным и больше нуля.");
+
     public TimeSpan TakeOff { get; init; } = TimeSpan.FromMilliseconds(330);
 
     public TimeSpan Land { get; init; } = TimeSpan.FromMilliseconds(330);
@@ -715,8 +730,10 @@ public sealed class DesktopLocomotion
     private static TimeSpan Duration(Leg leg) => leg.Duration;
 
     /// <summary>Время перелёта считается при планировании: в пути масштаб под голубем меняется.</summary>
+    /// <remarks>Знаменатель проверяется здесь же: нуль дал бы <c>∞</c> секунд, а это
+    /// <see cref="OverflowException"/> в <see cref="TimeSpan"/> прямо при планировании пути (#70).</remarks>
     private TimeSpan FlightTime(double distance, double scale) =>
-        TimeSpan.FromSeconds(Math.Max(0.3, distance / (_settings.FlySpeed * scale)));
+        TimeSpan.FromSeconds(Math.Max(0.3, distance / (_settings.FlySpeed * ScreenScale.Normalize(scale))));
 
     private ArcLeg Arc((double X, double Y) from, (double X, double Y) to, double scale, double liftShare)
     {
@@ -758,7 +775,7 @@ public sealed class DesktopLocomotion
 
     private Surface? CurrentSurface() => _surface is { } key ? _world.Surfaces.FirstOrDefault(s => s.Key == key) : null;
 
-    private double Scale() => (Body.Monitor is { } key ? _world.Topology.Find(key)?.Scale : null) ?? 1.0;
+    private double Scale() => ScreenScale.Normalize(Body.Monitor is { } key ? _world.Topology.Find(key)?.Scale : null);
 
     private double Margin(Surface surface) => Math.Min(_settings.EdgeMargin * surface.Scale, (surface.Right - surface.Left) / 2.0);
 

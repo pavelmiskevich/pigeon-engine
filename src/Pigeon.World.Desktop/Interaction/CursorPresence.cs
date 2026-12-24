@@ -11,6 +11,15 @@ public sealed record CursorSettings(double NoticeRadius = 220, double LeaveRadiu
 {
     public static CursorSettings Default { get; } = new();
 
+    /// <summary>
+    /// Скорость курсора, пугающая сильнее всего. Стоит в знаменателе оценки риска: нуль или NaN
+    /// сделали бы риск бесконечным или молча обнулили бы реакцию (#70).
+    /// </summary>
+    public double ScarySpeed { get; init; } =
+        double.IsFinite(ScarySpeed) && ScarySpeed > 0
+            ? ScarySpeed
+            : throw new ArgumentOutOfRangeException(nameof(ScarySpeed), ScarySpeed, "Пугающая скорость курсора должна быть конечной и больше нуля.");
+
     /// <summary>Сколько ушедший курсор ещё интересен: голубь не бросает реакцию, если курсор отошёл на миг.</summary>
     public TimeSpan Linger { get; init; } = TimeSpan.FromSeconds(2);
 
