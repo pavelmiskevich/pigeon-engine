@@ -1,3 +1,5 @@
+using Pigeon.Core;
+using Pigeon.World.Desktop.Locomotion;
 using SkiaSharp;
 
 namespace Pigeon.Desktop.Rendering.Tests;
@@ -26,7 +28,9 @@ public sealed class SpriteTests : IDisposable
     [Fact]
     public void Library_LoadsClipsOnDemandAndReleasesUnusedOnes()
     {
-        using var library = new SpriteLibrary(_sheets.Directory);
+        // Каталог боевого набора: библиотека требует все листы сразу (#74).
+        using var sheets = new TestSheets(full: true);
+        using var library = new SpriteLibrary(sheets.Directory);
 
         Assert.Equal(0, library.LoadedCount);
         var idle = library.Get("idle", 1, TimeSpan.Zero);
@@ -43,6 +47,16 @@ public sealed class SpriteTests : IDisposable
     public void Library_RefusesADirectoryWithoutSheets()
     {
         Assert.Throws<DirectoryNotFoundException>(() => new SpriteLibrary(Path.GetTempPath()));
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    [InlineData(2.0)]
+    [InlineData(10.0)]
+    public void Bucket_ForAnyDisplayScale_HasASheetInTheCatalog(double displayScale)
+    {
+        Assert.Contains(SpriteLibrary.BucketFor(displayScale), SpriteLibrary.Buckets);
     }
 
     [Theory]
@@ -126,5 +140,164 @@ public sealed class SpriteTests : IDisposable
 
         Assert.Equal(midway, scale.Value(TimeSpan.FromSeconds(1.2)), 1e-12);
         Assert.Equal(1.5, scale.Value(TimeSpan.FromSeconds(1.6)));
+    }
+
+    /// <summary>
+    /// Набор клипов, который stage действительно просит: проверяем его у самого
+    /// <see cref="PigeonStage.ClipFor"/>, чтобы тест не разъехался с анимациями продукта.
+    /// </summary>
+    [Fact]
+    public void RequiredClips_AreTheClipsTheStageAsksFor()
+    {
+        var fromStage = (from gait in Enum.GetValues<Gait>()
+                         from intent in Enum.GetValues<IntentKind>()
+                         select PigeonStage.ClipFor(gait, intent)).Distinct().Order(StringComparer.Ordinal);
+
+        Assert.Equal(fromStage, SpriteLibrary.RequiredClips.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Боевой набор: каждый клип в каждом бакете открывается — иначе отсутствующий лист виден
+    /// только в момент первой команды сна, в потоке отрисовки (#74).
+    /// </summary>
+    [Fact]
+    public void Library_OpenCatalogSuppliesEveryClipInEveryBucket()
+    {
+        using var sheets = new TestSheets(full: true);
+        using var library = new SpriteLibrary(sheets.Directory);
+
+        foreach (var clip in SpriteLibrary.RequiredClips)
+        {
+            foreach (var bucket in SpriteLibrary.Buckets)
+            {
+                var sheet = library.Get(clip, bucket, TimeSpan.Zero);
+                Assert.Equal(clip, sheet.Clip);
+                Assert.Equal(bucket, sheet.Scale);
+                Assert.NotEmpty(sheet.Frames);
+            }
+        }
+
+        Assert.Equal(SpriteLibrary.RequiredClips.Count * SpriteLibrary.Buckets.Count, library.LoadedCount);
+    }
+
+    [Fact]
+    public void Library_RefusesACatalogWithAMissingSheet()
+    {
+        using var sheets = new TestSheets(full: true);
+        File.Delete(Path.Combine(sheets.Directory, "sleep@3x.json"));
+
+        var error = Assert.Throws<DirectoryNotFoundException>(() => new SpriteLibrary(sheets.Directory));
+
+        Assert.Contains("sleep@3x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Pigeon.SpriteBake", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Library_RefusesACatalogWithoutItsImage()
+    {
+        using var sheets = new TestSheets(full: true);
+        File.Delete(Path.Combine(sheets.Directory, "walk@2x.png"));
+
+        var error = Assert.Throws<DirectoryNotFoundException>(() => new SpriteLibrary(sheets.Directory));
+
+        Assert.Contains("walk@2x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0", true)]
+    [InlineData("1", false)]
+    [InlineData("loop", true)]
+    [InlineData("once", false)]
+    [InlineData("Loop", true)]
+    [InlineData("Once", false)]
+    [InlineData("", true)]
+    public void Repeat_IsUnderstoodInBothDialects(string repeat, bool loop)
+    {
+        var path = _sheets.Write("fly", 1, repeat: repeat);
+
+        using var sheet = SpriteSheet.Load(path);
+
+        Assert.Equal(loop, sheet.Loop);
+    }
+
+    [Fact]
+    public void Repeat_WithoutTheKeyIsTheOldSheetAndStillLoops()
+    {
+        var path = _sheets.Write("fly", 1, loop: false, repeatKey: false);
+
+        using var sheet = SpriteSheet.Load(path);
+
+        Assert.True(sheet.Loop);
+    }
+
+    [Fact]
+    public void Repeat_UnknownValueIsAnErrorNotASilentOneShot()
+    {
+        // Лист от Aseprite с непривычным значением не должен молча превращаться в «без повтора»:
+        // голубь прокрутил бы анимацию один раз и замер.
+        var path = _sheets.Write("fly", 1, repeat: "полёт");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("repeat", error.Message, StringComparison.Ordinal);
+        Assert.Contains("fly@1x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_WithSeveralTagsNamesTheFileAndTheCount()
+    {
+        // Старый atlas@Nx из того же каталога — девять тегов: SingleOrDefault бросал своё
+        // исключение, и внятного сообщения не было вовсе (#74).
+        var path = _sheets.Write("idle", 1, tags: 2);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("2", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_WithoutTagsSaysThereAreNone()
+    {
+        var path = _sheets.Write("idle", 1, tags: 0);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("тег", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_ThatIsNotJsonSaysWhichFile()
+    {
+        using var sheets = new TestSheets(full: true);
+        var path = Path.Combine(sheets.Directory, "idle@1x.json");
+        File.WriteAllText(path, "{ это не json");
+
+        var error = Assert.Throws<InvalidDataException>(() => new SpriteLibrary(sheets.Directory));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_ImageSmallerThanDeclaredSize_IsRefused()
+    {
+        var path = _sheets.Write("idle", 1, imageShrink: 4);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("meta.size", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_FrameBeyondTheImage_IsRefusedEvenWithoutSize()
+    {
+        // Старый лист без meta.size: кадры всё равно не должны уходить за край картинки —
+        // иначе SkiaSharp молча режет источник и часть кадра пустая.
+        var path = _sheets.Write("idle", 1, imageShrink: 4, declareSize: false);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("Кадр 2 из 2", error.Message, StringComparison.Ordinal);
     }
 }
