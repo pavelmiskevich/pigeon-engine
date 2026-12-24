@@ -41,12 +41,16 @@ public sealed class FixedStepScheduler
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(realDelta, TimeSpan.Zero);
 
-        _accumulatedTicks += realDelta.Ticks;
-        var due = _accumulatedTicks / _stepTicks;
-        var toRun = (int)Math.Min(due, _maxTicksPerAdvance);
-        var dropped = due - toRun;
+        // Сумма накопленного и нового интервала считается в Int128: каждый интервал допустим
+        // (TimeSpan.MaxValue — тоже), но в long они уже не влезают, и из-за переполнения число
+        // тиков уходило отрицательным (#107). Отброшенные тики влезают в long всегда: накопленное
+        // держится меньше шага, поэтому их не больше, чем realDelta / шаг + 1.
+        Int128 total = (Int128)_accumulatedTicks + realDelta.Ticks;
+        var due = total / _stepTicks;
+        var toRun = (int)Int128.Min(due, _maxTicksPerAdvance);
+        var dropped = (long)(due - toRun);
 
-        _accumulatedTicks -= due * _stepTicks;
+        _accumulatedTicks = (long)(total % _stepTicks);
         return new AdvanceResult(toRun, dropped, (double)_accumulatedTicks / _stepTicks);
     }
 }
