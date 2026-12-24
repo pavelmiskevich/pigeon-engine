@@ -36,6 +36,9 @@ internal sealed class HostLog : IDisposable
     private StreamWriter? _writer;
     private bool _broken;
 
+    /// <summary>Сколько имён журнала перешагнуть, прежде признать каталог недоступным.</summary>
+    private const int MaxNameAttempts = 16;
+
     public HostLog(string directory, HostLogLimits? limits = null, Func<DateTimeOffset>? now = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
@@ -76,22 +79,37 @@ internal sealed class HostLog : IDisposable
     {
         lock (_lock)
         {
-            _writer?.Dispose();
-            _writer = null;
-            _broken = true;
+            // Через Break: закрытие файла может бросить (файл держит другой процесс), Dispose не бросает.
+            Break();
         }
     }
 
     private void Write(string level, string message, Exception? error)
     {
-        var now = _now().ToUniversalTime();
-        var text = new StringBuilder()
-            .Append(now.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture))
-            .Append(' ').Append(level).Append(' ')
-            .Append(LogRedaction.Scrub(message));
-        if (error is not null)
+        // Форматирование строки — тоже часть журнала: Scrub и Describe ходят по регуляркам с
+        // таймаутом, и RegexMatchTimeoutException отлетал наружу из Info/Warn/Error (#122).
+        // Несобранную строку теряем, а журнал оставляем живым.
+        string line;
+        DateTimeOffset now;
+        try
         {
-            text.AppendLine().Append(LogRedaction.Describe(error));
+            now = _now().ToUniversalTime();
+            var text = new StringBuilder()
+                .Append(now.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture))
+                .Append(' ').Append(level).Append(' ')
+                .Append(LogRedaction.Scrub(message));
+            if (error is not null)
+            {
+                text.AppendLine().Append(LogRedaction.Describe(error));
+            }
+
+            line = text.ToString();
+        }
+#pragma warning disable CA1031 // Журнал не вправе ронять то, что логируют (#122).
+        catch (Exception failure) when (FaultBoundary.Recoverable(failure))
+#pragma warning restore CA1031
+        {
+            return;
         }
 
         lock (_lock)
@@ -103,14 +121,11 @@ internal sealed class HostLog : IDisposable
 
             try
             {
-                var writer = WriterFor(now);
-                writer.WriteLine(text.ToString());
+                WriterFor(now).WriteLine(line);
             }
-            catch (IOException)
-            {
-                Break();
-            }
-            catch (UnauthorizedAccessException)
+#pragma warning disable CA1031 // Писать некуда — голубь живёт без журнала, но не падает (#122).
+            catch (Exception failure) when (FaultBoundary.Recoverable(failure))
+#pragma warning restore CA1031
             {
                 Break();
             }
@@ -132,20 +147,30 @@ internal sealed class HostLog : IDisposable
 
         // Имя — сквозной номер и время UTC: номер продолжает самый новый файл, поэтому порядок имён
         // хронологический, даже если часы сдвинулись назад, а имя удалённого файла не переиспользуется.
+        var stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         var sequence = NextSequence();
-        string path;
-        do
+        for (var attempt = 0; attempt < MaxNameAttempts; attempt++, sequence++)
         {
-            path = Path.Combine(
-                _directory,
-                $"{Prefix}{sequence++:D6}-{now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}{Extension}");
+            var path = Path.Combine(_directory, $"{Prefix}{sequence:D6}-{stamp}{Extension}");
+            try
+            {
+                // CreateNew вместо «проверить File.Exists и создать»: между проверкой и созданием имя
+                // успевает занять другой процесс (часы в имени — с шагом в секунду), и IOException от
+                // этого выключал журнал навсегда. Занято или недоступно — пробуем следующее имя (#122).
+                var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+                RemoveOld();
+                return _writer;
+            }
+            catch (IOException) when (attempt + 1 < MaxNameAttempts)
+            {
+            }
+            catch (UnauthorizedAccessException) when (attempt + 1 < MaxNameAttempts)
+            {
+            }
         }
-        while (File.Exists(path));
 
-        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-        _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
-        RemoveOld();
-        return _writer;
+        throw new IOException($"Не удалось создать файл журнала: {MaxNameAttempts} имён подряд недоступны.");
     }
 
     private long NextSequence()
@@ -187,7 +212,9 @@ internal sealed class HostLog : IDisposable
         {
             _writer?.Dispose();
         }
-        catch (IOException)
+#pragma warning disable CA1031 // Закрыть файл не удалось — журнал уже сломан, голубя не роняем (#122).
+        catch (Exception failure) when (FaultBoundary.Recoverable(failure))
+#pragma warning restore CA1031
         {
         }
 
@@ -325,16 +352,28 @@ internal static partial class LogRedaction
 
     /// <summary>
     /// Символ имени в пути. Двоеточие — тоже, кроме «путь: сообщение» (за ним пробел или конец
-    /// строки): в путях Unix оно допустимо, а в <c>\\?\C:\…</c> стоит посреди пути.
+    /// строки): в путях Unix оно допустимо, а в <c>\\?\C:\…</c> стоит посреди пути. Апостроф —
+    /// только между буквами или цифрами (<c>O'Connor</c>, <c>Bob's Projects</c>): раньше он вовсе
+    /// не входил в имя, и из «D:\O'Connor\Private\pigeon.db» оставался хвост пути; теперь
+    /// закрывающая кавычка вокруг пути всё так же остаётся на месте (#122).
     /// </summary>
-    private const string NameChar = @"(?:[^\\/""'<>|*?\r\n:]|:(?!\s|$))";
+    private const string NameChar = @"(?:[^\\/""'<>|*?\r\n:]|:(?!\s|$)|(?<=[\p{L}\p{N}])'(?=[\p{L}\p{N}]))";
+
+    /// <summary>Имя сервера или шары в UNC: без разделителей, пробелов и масок.</summary>
+    private const string ShareName = @"(?:[^\\/\s""'<>|*?\r\n:]|:(?!\s|$))+";
 
     /// <summary>Сегменты пути после корня: разделитель и символы имени до следующего разделителя.</summary>
     private const string Segments = @"(?:[\\/]" + NameChar + "*)*";
 
+    /// <summary>
+    /// Пути, которые нельзя показывать в журнале: диск Windows, UNC (оба написания) и известные
+    /// каталоги Unix. «//…» — то же, что «\\…»: приложение получает путь в том написании, в каком
+    /// его собрал вызывающий код. Прямые слэши без имени сервера («a//b», URL после «:») не трогаем.
+    /// </summary>
     [GeneratedRegex(
         @"(?<![\p{L}\p{N}])[A-Za-z]:[\\/]" + NameChar + "*" + Segments +
-        @"|\\\\(?:[?.][\\/])?(?:[^\\/\s""'<>|*?\r\n:]|:(?!\s|$))+" + Segments +
+        @"|\\\\(?:[?.][\\/])?" + ShareName + Segments +
+        @"|(?:(?<![\p{L}\p{N}:/])|(?<=file:))//" + ShareName + @"[\\/]" + NameChar + "*" + Segments +
         @"|(?<![\p{L}\p{N}])/(?:home|Users|root|tmp|var|private|mnt|media)(?![^/\s""'<>|*?:])" + Segments,
         RegexOptions.CultureInvariant)]
     private static partial Regex Paths();
