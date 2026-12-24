@@ -6,6 +6,9 @@
 //   pigeon-probe --x11      в Wayland-сессии проверить XWayland
 //   pigeon-probe --world    Desktop World L2: поверхности экрана и affordances (Windows)
 //
+// Неизвестный аргумент — ошибка и код 2 до записи в stdout: молчаливый текстовый отчёт вместо
+// JSON в файле CI выглядит как состоявшаяся проба (#66).
+//
 // Отчёт не содержит заголовков окон, имён приложений, путей, имени машины и пользователя.
 
 using System.Text;
@@ -15,15 +18,24 @@ using System.Text.Json.Serialization;
 using Pigeon.Desktop.Linux;
 using Pigeon.Desktop.MacOS;
 using Pigeon.Desktop.Windows;
+using Pigeon.Probe;
 using Pigeon.World.Desktop.Capabilities;
 using Pigeon.World.Desktop.Screen;
+
+if (!ProbeArguments.TryParse(args, out var requested, out var usageError))
+{
+    // Ошибка только в stderr и до stdout: редирект в файл не должен получать текстовый отчёт
+    // вместо JSON (#66).
+    Console.Error.WriteLine($"pigeon-probe: {usageError}");
+    return 2;
+}
 
 Console.OutputEncoding = Encoding.UTF8;
 
 ICapabilityProbe? probe =
     OperatingSystem.IsWindows() ? new WindowsCapabilityProbe()
     : OperatingSystem.IsMacOS() ? new MacCapabilityProbe()
-    : OperatingSystem.IsLinux() ? new LinuxCapabilityProbe(forceX11: args.Contains("--x11"))
+    : OperatingSystem.IsLinux() ? new LinuxCapabilityProbe(forceX11: requested.X11)
     : null;
 if (probe is null)
 {
@@ -33,7 +45,7 @@ if (probe is null)
 
 var result = probe.Probe();
 
-if (args.Contains("--world"))
+if (requested.World)
 {
     if (!OperatingSystem.IsWindows())
     {
@@ -73,7 +85,7 @@ if (args.Contains("--world"))
     return 0;
 }
 
-if (args.Contains("--json"))
+if (requested.Json)
 {
     var options = new JsonSerializerOptions
     {
