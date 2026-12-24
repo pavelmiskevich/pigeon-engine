@@ -9,4 +9,9 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
 
+  <!-- Страж фикстур проверяет очистку и чистку клиента напрямую; классы тулзы остаются внутренними. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pigeon.Architecture.Tests" />
+  </ItemGroup>
+
 </Project>

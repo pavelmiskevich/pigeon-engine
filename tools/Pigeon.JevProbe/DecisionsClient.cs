@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 
 namespace Pigeon.JevProbe;
@@ -73,22 +72,9 @@ internal sealed class DecisionsClient : IDisposable
 
     public void Dispose() => _http.Dispose();
 
-    /// <summary>Страховка: ключ не должен попасть ни в один записываемый текст.</summary>
-    public string Redact(string text) => Redactor.Redact(text, _apiKey);
-}
-
-internal static partial class Redactor
-{
     /// <summary>
-    /// Убирает ключ и идентификаторы аккаунта OpenRouter: ответы с ошибкой содержат
-    /// <c>user_id</c> владельца ключа.
+    /// Страховка: ни ключ, ни идентификаторы аккаунта не должны попасть ни в один записываемый текст —
+    /// <c>results.jsonl</c>, отчёт и фикстуры чистятся одним и тем же списком (<see cref="FixturePrivacy"/>).
     /// </summary>
-    public static string Redact(string text, string? secret)
-    {
-        var redacted = string.IsNullOrEmpty(secret) ? text : text.Replace(secret, "***", StringComparison.Ordinal);
-        return AccountId().Replace(redacted, "user_redacted");
-    }
-
-    [GeneratedRegex(@"\buser_[A-Za-z0-9]{20,}\b")]
-    private static partial Regex AccountId();
+    public string Redact(string text) => FixturePrivacy.Redact(text, _apiKey);
 }

@@ -265,7 +265,10 @@ internal sealed record ProbeOptions(
         value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 }
 
-/// <summary>Пары запрос/ответ для контрактных тестов адаптера (ТЗ §17.4). Ключа в них нет.</summary>
+/// <summary>
+/// Пары запрос/ответ для контрактных тестов адаптера (ТЗ §17.4). Ключа в них нет: перед записью дерево
+/// проходит общий список приватности (<see cref="FixturePrivacy"/>), а сериализованный текст — ещё и чистку клиента.
+/// </summary>
 internal sealed class FixtureWriter(string directory, Func<string, string> redact)
 {
     public void Write(string model, string name, JsonObject request, CallResult call)
@@ -283,15 +286,9 @@ internal sealed class FixtureWriter(string directory, Func<string, string> redac
             body = call.Body;
         }
 
-        // Фикстура не должна связываться с аккаунтом: id генерации и user_id убираются.
-        if (body is JsonObject response)
-        {
-            response.Remove("user_id");
-            if (response.ContainsKey("id"))
-            {
-                response["id"] = "gen-dec-fixture";
-            }
-        }
+        // Фикстура не должна связываться с аккаунтом: ключи аккаунта вырезаются, id генерации
+        // заменяются фиксированным — на любой глубине дерева, а не только на верхнем уровне (#68).
+        FixturePrivacy.Scrub(body);
 
         var fixture = new JsonObject
         {
