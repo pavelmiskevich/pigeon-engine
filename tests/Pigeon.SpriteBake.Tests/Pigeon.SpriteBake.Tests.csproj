@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Разбор аргументов запекателя листов (#69): кривой вызов обязан остановить инструмент,
+    а не молча перезаписать боевой assets/sprites/pigeon-black, который грузит приложение.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Pigeon.SpriteBake/Pigeon.SpriteBake.csproj" />
+  </ItemGroup>
+
+</Project>

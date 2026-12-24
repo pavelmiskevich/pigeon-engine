@@ -1,6 +1,9 @@
 // pigeon-spritebake: запекает анимации голубя (MVP-0, S0.8; MVP-1, M1.4; ADR-0023).
 //
-//   dotnet run --project tools/Pigeon.SpriteBake -c Release -- [--out assets/sprites/pigeon-black]
+//   dotnet run --project tools/Pigeon.SpriteBake -c Release -- [--out <каталог> | --out=<каталог>]
+//
+// Кривой вызов — нет значения, неизвестный ключ, лишнее — печатает употребление и выходит с кодом 2:
+// молчаливый переход к каталогу по умолчанию перезаписывал листы, которые грузит приложение (#69).
 //
 // Для каждого масштаба (1×, 2×, 3×) и каждого клипа — свой лист PNG и JSON в формате Aseprite:
 // кадры обрезаны по содержимому (trimmed) и плотно уложены, поэтому продукт грузит только нужные
@@ -26,8 +29,20 @@ const int LegacyColumns = 8;
 const int Padding = 1;
 int[] scales = [1, 2, 3];
 
-var output = args.Length >= 2 && args[0] == "--out" ? args[1] : Path.Combine("assets", "sprites", "pigeon-black");
+string output;
+try
+{
+    output = BakeOptions.Parse(args).OutputDirectory;
+}
+catch (ArgumentException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 2;
+}
+
+// Каталог создаётся до первой строки: «листы идут в …» обязано описывать уже существующий путь.
 Directory.CreateDirectory(output);
+Console.WriteLine($"листы идут в {Path.GetFullPath(output)}");
 
 // Клипы: имя, число кадров, частота, зациклен ли, поза.
 var clips = new (string Name, int Frames, int Fps, bool Loop, Func<float, Pose> Pose)[]
