@@ -64,7 +64,8 @@ public sealed class HostLogTests : IDisposable
     [InlineData("Error: тик 42 упал, a/b не путь", "Error: тик 42 упал, a/b не путь")]
     [InlineData("/homework не каталог", "/homework не каталог")]
     [InlineData("открыт file:///home/me/x.db", "открыт file://<путь>")]
-    [InlineData("открыт //home/me/x.db", "открыт /<путь>")]
+    // «//home/…» — UNC-путь, он вычищается целиком, а не оставляя первый слэш.
+    [InlineData("открыт //home/me/x.db", "открыт <путь>")]
     [InlineData("нет /home/me/a:b/секрет.db", "нет <путь>")]
     [InlineData(@"нет \\?\C:\Users\Ivan Petrov\x.db", "нет <путь>")]
     [InlineData(@"нет \\.\pipe\Ivan Petrov", "нет <путь>")]
@@ -92,6 +93,30 @@ public sealed class HostLogTests : IDisposable
 
         Assert.DoesNotContain(profile, text, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("файл " + LogRedaction.PathMark, text);
+    }
+
+    /// <summary>
+    /// Апостроф законен в именах (Windows, macOS, Linux), а «//server/share» — тот же UNC, что
+    /// «\\server\share». Раньше регулярка обрывалась на апострофе и оставляла хвост пути, а
+    /// UNC с прямыми слэшами не распознавалась вовсе (#122).
+    /// </summary>
+    [Theory]
+    [InlineData(@"Failed to open D:\O'Connor\Private\pigeon.db", "Failed to open <путь>")]
+    [InlineData(@"нет C:\Users\Alice\Bob's Projects\secret.txt", "нет <путь>")]
+    [InlineData(@"файл 'C:\Program Files\Pigeon\x.dll' не загружен", @"файл '<путь>' не загружен")]
+    [InlineData("open //fileserver/private/ivan/pigeon.db", "open <путь>")]
+    [InlineData("open file://fileserver/private/ivan/pigeon.db", "open file:<путь>")]
+    [InlineData(@"сеть //fileserver/private\pigeon.db", "сеть <путь>")]
+    public void Scrub_KeepsNoTailOfApostropheOrSlashUncPaths(string message, string expected) =>
+        Assert.Equal(expected, LogRedaction.Scrub(message, [], userName: null));
+
+    [Fact]
+    public void Scrub_LeavesAloneDoubleSlashThatIsNotAPath()
+    {
+        // Двойной слэш без имени сервера и URL — не путь: вычищать их нечего.
+        const string message = "в коде два комментария // и //, а также https://example.com/pigeon";
+
+        Assert.Equal(message, LogRedaction.Scrub(message, [], userName: null));
     }
 
     [Fact]
@@ -137,6 +162,43 @@ public sealed class HostLogTests : IDisposable
 
         log.Error("писать некуда", new InvalidOperationException());
         log.Info("и дальше тоже");
+
+        Assert.Empty(log.ListFiles());
+    }
+
+    /// <summary>
+    /// Имя файла журнала состоит из сквозного номера и времени до секунды, поэтому два процесса
+    /// могут сойтись на одном имени (#122). Занятое имя — не повод отключать журнал: берётся
+    /// следующий номер.
+    /// </summary>
+    [Fact]
+    public void OccupiedLogFileName_MovesToTheNextNumber_AndJournalKeepsWorking()
+    {
+        var now = new DateTimeOffset(2026, 11, 26, 10, 0, 0, TimeSpan.Zero);
+        Directory.CreateDirectory(_directory);
+        // Каталог вместо файла: File.Exists его не видит, а FileMode.CreateNew на нём падает.
+        Directory.CreateDirectory(Path.Combine(_directory, "pigeon-000001-20261126-100000.log"));
+
+        using var log = new HostLog(_directory, now: () => now);
+        log.Info("голубь на месте");
+
+        var file = Assert.Single(log.ListFiles());
+        Assert.Equal("pigeon-000002-20261126-100000.log", Path.GetFileName(file));
+        Assert.Contains("голубь на месте", ReadShared(file), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Каталог данных приходит извне, и имя каталога может быть непригодным для ОС. Журнал
+    /// обязуется не бросать ни при каких обстоятельствах (#122): молча живём без журнала.
+    /// </summary>
+    [Fact]
+    public void DirectoryNameTheSystemRefuses_DoesNotThrow()
+    {
+        Directory.CreateDirectory(_directory);
+        using var log = new HostLog(_directory + "/б\0рда");
+
+        log.Info("голубь на месте");
+        log.Error("хранилище не открылось", new IOException("нет доступа"));
 
         Assert.Empty(log.ListFiles());
     }
