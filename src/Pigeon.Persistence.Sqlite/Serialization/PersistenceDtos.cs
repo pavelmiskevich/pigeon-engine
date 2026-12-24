@@ -77,6 +77,12 @@ internal sealed record JournalEntryDto(
     string Type,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Payload = null);
 
+/// <summary>
+/// Манифест файла <c>.pigeon</c>. Поля карточки (формат 2, #101) допускают null: архивы формата 1
+/// их не содержали.
+/// </summary>
+/// <param name="SchemaVersion">Версия схемы хранилища, из которой сделан экспорт.</param>
+/// <param name="IdentitySchemaVersion">Версия формата карточки; в формате 1 её нет.</param>
 internal sealed record ArchiveManifestDto(
     string Format,
     int FormatVersion,
@@ -84,7 +90,11 @@ internal sealed record ArchiveManifestDto(
     int SnapshotFormatVersion,
     Guid PetId,
     long Tick,
-    long JournalLength);
+    long JournalLength,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? BornAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Plumage = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? IdentitySchemaVersion = null);
 
 /// <summary>Сериализация через source generator: без рефлексии, совместимо с trimming и AOT.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
