@@ -38,28 +38,27 @@ public static class EdgeOcclusion
         ArgumentOutOfRangeException.ThrowIfNegative(clearance);
 
         var window = zOrderTopFirst[index];
+        if (window.Width <= 0 || window.Height <= 0)
+        {
+            // У вырожденного окна верхней кромки нет: насест на ней был бы точкой.
+            return [];
+        }
+
         var bandTop = window.Top - clearance;
         var bandBottom = window.Top + 1;
 
-        // Кромка видна только там, где над ней монитор: полоса целиком на экране.
-        var spans = new List<EdgeSpan>(4);
-        foreach (var screen in screens)
-        {
-            if (screen.Top <= bandTop && screen.Bottom >= bandBottom)
-            {
-                var start = Math.Max(window.Left, screen.Left);
-                var end = Math.Min(window.Right, screen.Right);
-                if (end > start)
-                {
-                    spans.Add(new EdgeSpan(start, end));
-                }
-            }
-        }
-
-        spans = Merge(spans);
+        var spans = EdgeOverScreens(window, screens, bandTop, bandBottom);
         for (var i = 0; i < index && spans.Count > 0; i++)
         {
             var above = zOrderTopFirst[i];
+
+            // Окно нулевой или отрицательной ширины/высоты ничего не закрывает, но при вычитании
+            // резало кромку на куски меньше minLength или рождало перекрывающиеся отрезки.
+            if (above.Width <= 0 || above.Height <= 0)
+            {
+                continue;
+            }
+
             if (above.Top < bandBottom && above.Bottom > bandTop)
             {
                 spans = Subtract(spans, above.Left, above.Right);
@@ -68,6 +67,81 @@ public static class EdgeOcclusion
 
         spans.RemoveAll(s => s.Length < minLength);
         return spans;
+    }
+
+    /// <summary>
+    /// Часть кромки окна, над которой полоса клиренса целиком лежит на мониторах. Полоса может
+    /// переходить с верхнего монитора на нижний, поэтому покрытие проверяется по горизонтальным
+    /// промежуткам: их границы — края мониторов, а внутри промежутка накрывающий набор не меняется.
+    /// </summary>
+    private static List<EdgeSpan> EdgeOverScreens(PixelBox window, IReadOnlyList<PixelBox> screens, int bandTop, int bandBottom)
+    {
+        var covering = new List<PixelBox>(screens.Count);
+        var bounds = new List<int>(2 * screens.Count + 2) { window.Left, window.Right };
+        foreach (var screen in screens)
+        {
+            if (screen.Width <= 0 || screen.Height <= 0)
+            {
+                continue;
+            }
+
+            covering.Add(screen);
+            bounds.Add(Math.Clamp(screen.Left, window.Left, window.Right));
+            bounds.Add(Math.Clamp(screen.Right, window.Left, window.Right));
+        }
+
+        bounds.Sort();
+        var spans = new List<EdgeSpan>(bounds.Count);
+        for (var i = 1; i < bounds.Count; i++)
+        {
+            var start = bounds[i - 1];
+            var end = bounds[i];
+            if (end > start && CoversBand(covering, start, end, bandTop, bandBottom))
+            {
+                spans.Add(new EdgeSpan(start, end));
+            }
+        }
+
+        return Merge(spans);
+    }
+
+    /// <summary>Покрыта ли полоса <c>[bandTop, bandBottom)</c> объединением экранов над <c>[start, end)</c>.</summary>
+    private static bool CoversBand(List<PixelBox> screens, int start, int end, int bandTop, int bandBottom)
+    {
+        var bands = new List<(int Top, int Bottom)>(screens.Count);
+        foreach (var screen in screens)
+        {
+            if (screen.Left > start || screen.Right < end)
+            {
+                continue;
+            }
+
+            var top = Math.Max(screen.Top, bandTop);
+            var bottom = Math.Min(screen.Bottom, bandBottom);
+            if (bottom > top)
+            {
+                bands.Add((top, bottom));
+            }
+        }
+
+        bands.Sort((a, b) => a.Top.CompareTo(b.Top));
+        var covered = bandTop;
+        foreach (var (top, bottom) in bands)
+        {
+            if (top > covered)
+            {
+                return false;
+            }
+
+            // Границы экранов полуоткрыты, поэтому касание («до 1080» и «с 1080») — уже покрытие.
+            covered = Math.Max(covered, bottom);
+            if (covered >= bandBottom)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static List<EdgeSpan> Subtract(List<EdgeSpan> spans, int cutStart, int cutEnd)
