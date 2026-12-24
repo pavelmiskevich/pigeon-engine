@@ -35,7 +35,10 @@ public static class CityBlockGenerator
                 var distance = Math.Abs(x - centerX) + Math.Abs(y - centerY);
 
                 // Потолок этажности линейно падает от центра к краю, но не ниже одного этажа.
-                var ceiling = Math.Max(1, settings.MaxFloors * (maxDistance - distance) / maxDistance);
+                // Произведение — в long: MaxFloors около 2^30 при maxDistance 4 переполняет int
+                // в ноль, и весь район (даже центр) становится одноэтажным. Обратное приведение
+                // безопасно: потолок не больше MaxFloors.
+                var ceiling = (int)Math.Max(1L, (long)settings.MaxFloors * (maxDistance - distance) / maxDistance);
                 var value = 1 + random.NextInt32(ceiling);
                 floors[(y * width) + x] = isPark ? 0 : value;
             }
