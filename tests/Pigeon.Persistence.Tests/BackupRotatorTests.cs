@@ -81,6 +81,27 @@ public sealed class BackupRotatorTests
     }
 
     [Fact]
+    public async Task DamagedDatabase_IsNotCopiedAndTheOldCopiesSurvive()
+    {
+        // #110: битая база не должна становиться свежей копией и вытеснять исправные.
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(17, 800);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var good = rotator.CreateBackup(Start);
+        TestDatabase.DamageDataPages(db.Path);
+        var before = rotator.ListBackups();
+
+        Assert.ThrowsAny<IOException>(() => rotator.CreateBackup(Start.AddDays(1)));
+
+        Assert.Equal(before, rotator.ListBackups());
+        Assert.Empty(Directory.EnumerateFiles(backups, "*.tmp"));
+        Assert.Equal("ok", TestDatabase.Query(good, "PRAGMA integrity_check;"));
+    }
+
+    [Fact]
     public async Task LeftoverTemporaryFiles_AreRemovedByTheNextBackup()
     {
         using var db = new TestDatabase();

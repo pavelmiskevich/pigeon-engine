@@ -38,6 +38,32 @@ internal static class SqliteConnections
         }
     }
 
+    /// <summary>
+    /// Соединение только для чтения: файл нельзя ни испортить проверкой, ни создать заново на его
+    /// месте. Им проверяют резервные копии, которые должны оставаться самостоятельными файлами.
+    /// </summary>
+    public static SqliteConnection OpenReadOnly(string databasePath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(databasePath);
+
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString());
+        try
+        {
+            connection.Open();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
     public static void Execute(SqliteConnection connection, string sql, SqliteTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
