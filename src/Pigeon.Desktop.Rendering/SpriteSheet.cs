@@ -57,41 +57,72 @@ public sealed class SpriteSheet : IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(jsonPath);
 
-        var root = JsonNode.Parse(File.ReadAllText(jsonPath)) ?? throw new InvalidDataException($"Пустой лист: {jsonPath}.");
-        var meta = root["meta"] ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.");
-        var scale = int.Parse((string?)meta["scale"] ?? "1", CultureInfo.InvariantCulture);
+        var root = Read(jsonPath) ?? throw new InvalidDataException($"Пустой лист: {jsonPath}.");
+        var meta = RequiredObject(Field(root, "meta"), "meta", jsonPath);
+        var scale = ScaleOf(meta, jsonPath);
 
-        var frames = (root["frames"]?.AsArray() ?? throw new InvalidDataException($"В листе {jsonPath} нет кадров."))
-            .Select(f => new SpriteFrame(
-                SKRectI.Create((int)f!["frame"]!["x"]!, (int)f["frame"]!["y"]!, (int)f["frame"]!["w"]!, (int)f["frame"]!["h"]!),
-                new SKPointI((int)f["spriteSourceSize"]!["x"]!, (int)f["spriteSourceSize"]!["y"]!),
-                (int)f["duration"]!))
-            .ToList();
+        var boxes = Field(root, "frames") as JsonArray
+            ?? throw new InvalidDataException($"В листе {jsonPath} нет кадров.");
+        var frames = boxes.Select((f, i) => FrameOf(f, i, boxes.Count, jsonPath)).ToList();
 
         var tag = SingleClipTag(meta, jsonPath);
 
-        var image = Path.Combine(Path.GetDirectoryName(jsonPath) ?? ".", (string)meta["image"]!);
+        var imageName = RequiredText(Field(meta, "image"), "meta.image", jsonPath);
+        var image = Path.Combine(Path.GetDirectoryName(jsonPath) ?? ".", imageName);
         using var encoded = SKImage.FromEncodedData(image) ?? throw new InvalidDataException($"Не читается изображение {image}.");
-        CheckImage(meta, encoded, frames, jsonPath, image);
+        CheckImage(Field(meta, "size"), encoded, frames, jsonPath, image);
 
         return new SpriteSheet(
-            (string)tag["name"]!,
+            RequiredText(Field(tag, "name"), "meta.frameTags[0].name", jsonPath),
             scale,
-            IsLooping((string?)tag["repeat"], jsonPath),
+            IsLooping(Field(tag, "repeat"), jsonPath),
             frames,
-            ParseMetrics(meta["pigeon"] ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.pigeon."), scale),
+            ParseMetrics(meta, scale, jsonPath),
             encoded.ToRasterImage(ensurePixelData: true));
     }
 
+    /// <summary>
+    /// Имя картинки, которое называет лист на диске: задаёт его сам лист (Aseprite подписывает своё
+    /// имя файла). Битый JSON, пустое или нестроковое <c>meta.image</c> — ошибка открытия каталога
+    /// с именем листа, а не чужое исключение из каста и не позже — ошибка рисования (#74).
+    /// </summary>
+    internal static string ImageOf(string jsonPath) =>
+        RequiredText(Field(Field(Read(jsonPath), "meta"), "image"), "meta.image", jsonPath);
+
     public void Dispose() => Image.Dispose();
+
+    /// <summary>
+    /// Разбирает JSON листа. Корень — объект: у массива или скаляра поля нет, а индексатор
+    /// <see cref="JsonNode"/> бросил бы своё исключение, и поиск начался бы со стека загрузчика
+    /// вместо имени файла (#74).
+    /// </summary>
+    private static JsonObject? Read(string jsonPath)
+    {
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(File.ReadAllText(jsonPath));
+        }
+        catch (JsonException broken)
+        {
+            throw new InvalidDataException($"Лист {jsonPath} не читается как JSON: {broken.Message}", broken);
+        }
+
+        return root switch
+        {
+            null => null,
+            JsonObject sheet => sheet,
+            var other => throw new InvalidDataException($"В листе {jsonPath} корень — не объект: {other.ToJsonString()}."),
+        };
+    }
 
     /// <summary>
     /// Тег единственного клипа. <c>SingleOrDefault()</c> бросал своё исключение сам, не доходя до
     /// внятного сообщения, а рядом с листами клипов лежит старый <c>atlas@Nx</c> с девятью тегами (#74).
     /// </summary>
-    private static JsonNode SingleClipTag(JsonNode meta, string jsonPath)
+    private static JsonNode SingleClipTag(JsonObject meta, string jsonPath)
     {
-        var tags = meta["frameTags"] as JsonArray
+        var tags = Field(meta, "frameTags") as JsonArray
             ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.frameTags: лист должен описывать один клип одним тегом.");
         if (tags.Count != 1)
         {
@@ -104,30 +135,65 @@ public sealed class SpriteSheet : IDisposable
     }
 
     /// <summary>
-    /// Повтор по тегу: наш генератор пишет «0»/«1», Aseprite пишет «loop»/«once» (ADR-0023 обещает
-    /// любой источник этого формата). Неизвестное значение — ошибка, а не молчаливая анимация без
-    /// повтора, в которой голубь прокручивает кадр один раз и замирает (#74).
+    /// Повтор по тегу: наш генератор пишет «0»/«1», экспорт Aseprite — «loop»/«once» (ADR-0023
+    /// обещает любой источник этого формата), а лист от другого генератора может считать повторы
+    /// числом: 0 — без конца, 1 — ровно один прогон. Пустая строка, узел не-строка и число повторов,
+    /// которое движок листа не умеет, — ошибка, а не молчаливая анимация без повтора, в которой
+    /// голубь прокручивает кадр один раз и замирает (#74).
     /// </summary>
-    private static bool IsLooping(string? repeat, string jsonPath) => repeat?.Trim().ToLowerInvariant() switch
+    private static bool IsLooping(JsonNode? repeat, string jsonPath)
     {
-        null or "" or "0" or "loop" => true,
-        "1" or "once" => false,
-        _ => throw new InvalidDataException(
-            $"В листе {jsonPath} непонятное repeat: «{repeat}». Нужно «loop» или «0» — с повтором, «once» или «1» — один раз."),
-    };
+        // Ключа нет или он null: лист старого генератора, где каждый клип шёл по кругу.
+        if (repeat is null)
+        {
+            return true;
+        }
+
+        if (repeat is JsonValue count && count.TryGetValue(out int times))
+        {
+            return times switch
+            {
+                0 => true,
+                1 => false,
+                _ => throw UnknownRepeat(repeat, jsonPath),
+            };
+        }
+
+        if (repeat is JsonValue word && word.TryGetValue(out string? text) && !string.IsNullOrWhiteSpace(text))
+        {
+            return text.Trim().ToLowerInvariant() switch
+            {
+                "0" or "loop" => true,
+                "1" or "once" => false,
+                _ => throw UnknownRepeat(repeat, jsonPath),
+            };
+        }
+
+        throw UnknownRepeat(repeat, jsonPath);
+    }
+
+    private static InvalidDataException UnknownRepeat(JsonNode repeat, string jsonPath) => new(
+        $"В листе {jsonPath} непонятное repeat: {repeat.ToJsonString()}. Нужно «loop» или «0» — с повтором, «once» или «1» — один раз.");
 
     /// <summary>
     /// Картинка — ровно того размера, что заявлен в листе, и вмещает все кадры. Обрезанный при
     /// копировании PNG SkiaSharp не замечает: источник молча режется, и часть кадра просто пустая (#74).
     /// </summary>
-    private static void CheckImage(JsonNode meta, SKImage image, List<SpriteFrame> frames, string jsonPath, string imagePath)
+    private static void CheckImage(JsonNode? size, SKImage image, List<SpriteFrame> frames, string jsonPath, string imagePath)
     {
-        var declared = meta["size"];
-        if (declared is not null && ((int)declared["w"]! != image.Width || (int)declared["h"]! != image.Height))
+        // meta.size — как у боевого генератора; старый лист без него всё равно проверяется ниже
+        // по границам кадров.
+        if (size is not null)
         {
-            throw new InvalidDataException(
-                $"Изображение {imagePath} — {image.Width}×{image.Height}, а meta.size листа {jsonPath} обещает " +
-                $"{(int)declared["w"]!}×{(int)declared["h"]!}. Файл обрезан или подменён — пересоберите листы.");
+            var box = RequiredObject(size, "meta.size", jsonPath);
+            var width = RequiredInteger(box["w"], "meta.size.w", jsonPath);
+            var height = RequiredInteger(box["h"], "meta.size.h", jsonPath);
+            if (width != image.Width || height != image.Height)
+            {
+                throw new InvalidDataException(
+                    $"Изображение {imagePath} — {image.Width}×{image.Height}, а meta.size листа {jsonPath} обещает " +
+                    $"{width}×{height}. Файл обрезан или подменён — пересоберите листы.");
+            }
         }
 
         for (var i = 0; i < frames.Count; i++)
@@ -142,15 +208,139 @@ public sealed class SpriteSheet : IDisposable
         }
     }
 
-    private static PigeonMetrics ParseMetrics(JsonNode pigeon, int scale)
+    private static PigeonMetrics ParseMetrics(JsonObject meta, int scale, string jsonPath)
     {
-        var frame = pigeon["logicalFrame"]!;
-        var shadow = pigeon["shadow"] ?? throw new InvalidDataException("В meta.pigeon нет тени: лист собран старым генератором.");
+        var pigeon = RequiredObject(Field(meta, "pigeon"), "meta.pigeon", jsonPath);
+        var frame = RequiredObject(Field(pigeon, "logicalFrame"), "meta.pigeon.logicalFrame", jsonPath);
+        var anchor = RequiredObject(Field(pigeon, "anchor"), "meta.pigeon.anchor", jsonPath);
+        var shadow = Field(pigeon, "shadow")
+            ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.pigeon.shadow: лист собран старым генератором.");
         return new PigeonMetrics(
-            new SKSize((float)frame["w"]!, (float)frame["h"]!),
-            new SKPoint((float)pigeon["anchor"]!["x"]! / scale, (float)pigeon["anchor"]!["y"]! / scale),
-            (float)pigeon["stride"]!,
-            new ShadowSpec((float)shadow["x"]!, (float)shadow["y"]!, (float)shadow["radius"]!, (float)shadow["flatten"]!, (float)shadow["alpha"]!));
+            new SKSize(
+                RequiredNumber(Field(frame, "w"), "meta.pigeon.logicalFrame.w", jsonPath),
+                RequiredNumber(Field(frame, "h"), "meta.pigeon.logicalFrame.h", jsonPath)),
+            new SKPoint(
+                RequiredNumber(Field(anchor, "x"), "meta.pigeon.anchor.x", jsonPath) / scale,
+                RequiredNumber(Field(anchor, "y"), "meta.pigeon.anchor.y", jsonPath) / scale),
+            RequiredNumber(Field(pigeon, "stride"), "meta.pigeon.stride", jsonPath),
+            new ShadowSpec(
+                RequiredNumber(Field(shadow, "x"), "meta.pigeon.shadow.x", jsonPath),
+                RequiredNumber(Field(shadow, "y"), "meta.pigeon.shadow.y", jsonPath),
+                RequiredNumber(Field(shadow, "radius"), "meta.pigeon.shadow.radius", jsonPath),
+                RequiredNumber(Field(shadow, "flatten"), "meta.pigeon.shadow.flatten", jsonPath),
+                RequiredNumber(Field(shadow, "alpha"), "meta.pigeon.shadow.alpha", jsonPath)));
+    }
+
+    /// <summary>
+    /// Кадр листа: где лежит в листе, где стоит в исходном кадре и сколько длится. Поле называется
+    /// вместе с номером кадра и листа — поиск идёт по имени файла, а не по стеку загрузчика (#74).
+    /// </summary>
+    private static SpriteFrame FrameOf(JsonNode? frame, int index, int total, string jsonPath)
+    {
+        var rect = Field(frame, "frame");
+        var offset = Field(frame, "spriteSourceSize");
+        var what = $"у кадра {index + 1} из {total}";
+        return new SpriteFrame(
+            SKRectI.Create(
+                RequiredInteger(Field(rect, "x"), $"frame.x {what}", jsonPath),
+                RequiredInteger(Field(rect, "y"), $"frame.y {what}", jsonPath),
+                RequiredInteger(Field(rect, "w"), $"frame.w {what}", jsonPath),
+                RequiredInteger(Field(rect, "h"), $"frame.h {what}", jsonPath)),
+            new SKPointI(
+                RequiredInteger(Field(offset, "x"), $"spriteSourceSize.x {what}", jsonPath),
+                RequiredInteger(Field(offset, "y"), $"spriteSourceSize.y {what}", jsonPath)),
+            RequiredInteger(Field(frame, "duration"), $"duration {what}", jsonPath));
+    }
+
+    /// <summary>
+    /// Масштаб листа: генератор и Aseprite пишут его строкой («2»), лист мог его и не подписать —
+    /// тогда это @1x. Каст строки и <c>int.Parse</c> давали <c>InvalidOperationException</c> и
+    /// <c>FormatException</c> вместо внятной ошибки (#74).
+    /// </summary>
+    private static int ScaleOf(JsonObject meta, string jsonPath)
+    {
+        var scale = Field(meta, "scale");
+        if (scale is null)
+        {
+            return 1;
+        }
+
+        if (scale is JsonValue value)
+        {
+            if (value.TryGetValue(out int whole))
+            {
+                return whole;
+            }
+
+            if (value.TryGetValue(out string? text) && int.TryParse(text, CultureInfo.InvariantCulture, out whole))
+            {
+                return whole;
+            }
+        }
+
+        throw new InvalidDataException($"В листе {jsonPath} meta.scale — не число масштаба: {scale.ToJsonString()}.");
+    }
+
+    /// <summary>
+    /// Поле узла листа. У скаляра или массива поля нет, а индексатор <see cref="JsonNode"/> бросил
+    /// бы своё <see cref="InvalidOperationException"/> — поиск начинался бы со стека загрузчика
+    /// вместо имени файла (#74).
+    /// </summary>
+    private static JsonNode? Field(JsonNode? node, string name) => (node as JsonObject)?[name];
+
+    private static JsonObject RequiredObject(JsonNode? node, string what, string jsonPath)
+    {
+        if (node is null)
+        {
+            throw new InvalidDataException($"В листе {jsonPath} нет {what}.");
+        }
+
+        return node as JsonObject ?? throw new InvalidDataException($"В листе {jsonPath} {what} — не объект: {node.ToJsonString()}.");
+    }
+
+    private static int RequiredInteger(JsonNode? node, string what, string jsonPath)
+    {
+        if (node is null)
+        {
+            throw new InvalidDataException($"В листе {jsonPath} нет {what}.");
+        }
+
+        if (node is not JsonValue value || !value.TryGetValue(out int number))
+        {
+            throw new InvalidDataException($"В листе {jsonPath} {what} — не целое число: {node.ToJsonString()}.");
+        }
+
+        return number;
+    }
+
+    private static float RequiredNumber(JsonNode? node, string what, string jsonPath)
+    {
+        if (node is null)
+        {
+            throw new InvalidDataException($"В листе {jsonPath} нет {what}.");
+        }
+
+        if (node is not JsonValue value || !value.TryGetValue(out float number))
+        {
+            throw new InvalidDataException($"В листе {jsonPath} {what} — не число: {node.ToJsonString()}.");
+        }
+
+        return number;
+    }
+
+    private static string RequiredText(JsonNode? node, string what, string jsonPath)
+    {
+        if (node is null)
+        {
+            throw new InvalidDataException($"В листе {jsonPath} нет {what}.");
+        }
+
+        if (node is not JsonValue value || !value.TryGetValue(out string? text) || string.IsNullOrWhiteSpace(text))
+        {
+            throw new InvalidDataException($"В листе {jsonPath} {what} — не строка или пуста: {node.ToJsonString()}.");
+        }
+
+        return text;
     }
 }
 
@@ -199,7 +389,9 @@ public sealed class SpriteLibrary : IDisposable
                     continue;
                 }
 
-                var image = ImageOf(json);
+                // Имя картинки спрашиваем у самого листа: пустое или нестроковое meta.image — это
+                // тоже недостающая картинка, а не каталог «прошедший проверку».
+                var image = SpriteSheet.ImageOf(json);
                 if (!File.Exists(Path.Combine(directory, image)))
                 {
                     missing.Add($"{image} для {clip}@{bucket}x.json");
@@ -213,27 +405,6 @@ public sealed class SpriteLibrary : IDisposable
                 $"В «{directory}» нет листов голубя: {string.Join(", ", missing)}. " +
                 "Соберите их: dotnet run --project tools/Pigeon.SpriteBake -c Release");
         }
-    }
-
-    /// <summary>
-    /// Имя картинки листа: задаёт сам лист (Aseprite подписывает своё имя файла), поэтому читаем
-    /// <c>meta.image</c>, а не угадываем по шаблону. Битый JSON — ошибка открытия каталога, а не
-    /// позже — ошибка рисования.
-    /// </summary>
-    private static string ImageOf(string jsonPath)
-    {
-        JsonNode? root;
-        try
-        {
-            root = JsonNode.Parse(File.ReadAllText(jsonPath));
-        }
-        catch (JsonException broken)
-        {
-            throw new InvalidDataException($"Лист {jsonPath} не читается как JSON: {broken.Message}", broken);
-        }
-
-        return (string?)root?["meta"]?["image"]
-            ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.image.");
     }
 
     /// <summary>Сколько листов сейчас в памяти.</summary>
