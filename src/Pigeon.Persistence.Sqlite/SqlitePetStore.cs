@@ -17,6 +17,12 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     /// <summary>Сколько последних снимков хранится на питомца.</summary>
     public const int SnapshotsToKeep = 10;
 
+    /// <summary>
+    /// Спутниковые файлы базы: набор один и для карантина, и для восстановления, чтобы ни один
+    /// горячий журнал не пережил перенос файла (#111, #95).
+    /// </summary>
+    internal static readonly string[] Sidecars = ["-wal", "-shm", "-journal"];
+
     private readonly string _databasePath;
     private readonly TimeProvider _clock;
 
@@ -34,9 +40,10 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     /// <summary>
     /// Открывает базу, при необходимости создаёт её и применяет миграции (#17). Временные ошибки
     /// (<c>SQLITE_IOERR</c>, <c>SQLITE_BUSY</c> — например, сразу после аварии, пока система
-    /// освобождает файлы) повторяются с растущей паузой. Испорченная база откладывается рядом и
-    /// восстанавливается из резервной копии, если каталог копий задан: пригодные перебираются от
-    /// новой к старой, пока одна не встанет на место базы (#95). Пригодной копии нет —
+    /// освобождает файлы) повторяются с растущей паузой. Испорченная база восстанавливается из
+    /// резервной копии, если каталог копий задан: пригодные перебираются от новой к старой,
+    /// проверяются и мигрируются в копии рядом с базой, и лишь тогда оригинал откладывается
+    /// рядом, а копия занимает её место (#95). Пригодной копии нет —
     /// <see cref="PetStoreCorruptedException"/>, исходные файлы остаются на месте.
     /// Целостность проверяется <c>PRAGMA quick_check(1)</c>, поэтому порча любой страницы,
     /// а не только заголовка, запускает восстановление (#110).
@@ -73,7 +80,6 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             var candidates = options.BackupDirectory is { } directory
                 ? new SqliteBackupRotator(databasePath, directory).ListBackups()
                 : [];
-            string? quarantine = null;
             SqliteException? rejected = null;
 
             // Копии перебираются от новой к старой, и на место базы встаёт первая пригодная: свежая
@@ -81,27 +87,52 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             // как новую базу — питомец начал бы жизнь заново и потерял бы снимок (#95).
             foreach (var candidate in candidates.Where(IsUsableBackup))
             {
-                quarantine ??= Quarantine(databasePath, options.Clock ?? TimeProvider.System);
-                foreach (var sidecar in new[] { "-wal", "-shm" })
-                {
-                    // После неудачной попытки на этом месте мог остаться горячий журнал копии.
-                    File.Delete(databasePath + sidecar);
-                }
-
-                File.Copy(candidate, databasePath, overwrite: true);
+                // Кандидат проверяется и мигрируется в копии рядом с базой: битая копия не должна
+                // касаться ни рабочего пути, ни карантина — иначе уже неудачная попытка оставила
+                // бы на месте базы битый файл, а оригинал уехал в карантин впустую (#95, ревью).
+                var staging = databasePath + ".restore";
                 try
                 {
-                    var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
+                    File.Copy(candidate, staging, overwrite: true);
+                    ClearSidecars(staging);
+                    var stagingMigrator = new SqliteSchemaMigrator(staging);
+                    async ValueTask<bool> MigrateCandidate()
+                    {
+                        await stagingMigrator.MigrateAsync(cancellationToken).ConfigureAwait(false);
+                        StoreIntegrity.EnsureIntact(staging);
+                        return true;
+                    }
+
+                    var (_, attempts, errors) = await TransientRetry.RunAsync(MigrateCandidate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
+
+                    // Только теперь, когда исправная копия готова, оригинал уезжает в карантин,
+                    // а кандидат занимает его место вместе со своими журналами.
+                    var quarantine = Quarantine(databasePath, options.Clock ?? TimeProvider.System);
+                    ClearSidecars(databasePath);
+                    File.Move(staging, databasePath, overwrite: true);
+                    foreach (var sidecar in Sidecars)
+                    {
+                        if (File.Exists(staging + sidecar))
+                        {
+                            File.Move(staging + sidecar, databasePath + sidecar, overwrite: true);
+                        }
+                    }
+
                     return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, candidate, quarantine), options.Clock ?? TimeProvider.System);
                 }
                 catch (SqliteException corruptionOfCopy) when (TransientRetry.IsCorruption(corruptionOfCopy))
                 {
                     rejected = corruptionOfCopy;
                 }
+                finally
+                {
+                    File.Delete(staging);
+                    ClearSidecars(staging);
+                }
             }
 
-            // Пригодной копии нет: больше ничего не меняем — испорченная база (в карантине, если
-            // попытка была) и все файлы копий остаются доступными для ручного восстановления.
+            // Пригодной копии нет: ничего не меняем — испорченная база и все файлы копий остаются
+            // на местах, доступные для ручного восстановления.
             throw new PetStoreCorruptedException(
                 $"База питомца «{databasePath}» испорчена (код SQLite {corruption.SqliteExtendedErrorCode}), пригодной резервной копии нет.",
                 rejected ?? corruption);
@@ -483,9 +514,10 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
 
     /// <summary>
     /// Годится ли резервная копия встать на место рабочей базы: непустой файл, который открывается
-    /// как база питомца, то есть читается и содержит схему. Нулевую длину SQLite принимает за новую
-    /// базу, и питомец начал бы жизнь заново; файл с битым заголовком открывается как
-    /// <c>SQLITE_NOTADB</c> (#95). Глубже проверяет <c>Migrate</c> при установке копии.
+    /// как база питомца, то есть читается, содержит знакомую схему и проходит <c>quick_check</c>.
+    /// Нулевую длину SQLite принимает за новую базу, и питомец начал бы жизнь заново; файл с битым
+    /// заголовком открывается как <c>SQLITE_NOTADB</c>; копия с целым заголовком, но битыми
+    /// страницами данных прошла бы только <c>quick_check</c> (#95, #110).
     /// </summary>
     private static bool IsUsableBackup(string candidate)
     {
@@ -497,12 +529,29 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             }
 
             using var connection = SqliteConnections.OpenReadOnly(candidate);
-            return SqliteConnections.Scalar<int>(connection, "PRAGMA user_version;") != 0;
+            var version = SqliteConnections.Scalar<int>(connection, "PRAGMA user_version;");
+            if (version <= 0 || version > SqliteSchemaMigrator.LatestVersion)
+            {
+                // Пустая база или схема из будущего приложения — такой кандидат ставить нельзя.
+                return false;
+            }
+
+            return string.Equals(StoreIntegrity.Verdict(connection), "ok", StringComparison.OrdinalIgnoreCase);
         }
-        catch (Exception error) when (error is SqliteException or IOException)
+        catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException)
         {
-            // Битый заголовок, файл недоступен или исчез — пробуем следующую копию.
+            // Битый заголовок, файл недоступен по правам или исчез — пробуем следующую копию,
+            // одна нечитаемая копия не должна срывать весь перебор (#95, ревью).
             return false;
+        }
+    }
+
+    /// <summary>Убирает спутниковые файлы: горячий журнал SQLite накатил бы поверх следующего файла.</summary>
+    private static void ClearSidecars(string path)
+    {
+        foreach (var sidecar in Sidecars)
+        {
+            File.Delete(path + sidecar);
         }
     }
 
@@ -523,7 +572,7 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         }
 
         File.Move(databasePath, quarantine);
-        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+        foreach (var suffix in Sidecars)
         {
             if (File.Exists(databasePath + suffix))
             {
@@ -535,8 +584,5 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     }
 
     private static bool IsQuarantineTaken(string quarantine) =>
-        File.Exists(quarantine)
-        || File.Exists(quarantine + "-wal")
-        || File.Exists(quarantine + "-shm")
-        || File.Exists(quarantine + "-journal");
+        File.Exists(quarantine) || Sidecars.Any(suffix => File.Exists(quarantine + suffix));
 }
