@@ -9,4 +9,9 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Разбор ответа и сводка проверяются тестами на фикстурах, без сети. -->
+    <InternalsVisibleTo Include="Pigeon.JevProbe.Tests" />
+  </ItemGroup>
+
 </Project>
