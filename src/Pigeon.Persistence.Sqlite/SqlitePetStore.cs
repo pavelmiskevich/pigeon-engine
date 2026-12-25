@@ -36,7 +36,8 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     /// (<c>SQLITE_IOERR</c>, <c>SQLITE_BUSY</c> — например, сразу после аварии, пока система
     /// освобождает файлы) повторяются с растущей паузой. Испорченная база откладывается рядом и
     /// восстанавливается из последней резервной копии, если каталог копий задан; иначе —
-    /// <see cref="PetStoreCorruptedException"/>.
+    /// <see cref="PetStoreCorruptedException"/>. Целостность проверяется <c>PRAGMA quick_check(1)</c>,
+    /// поэтому порча любой страницы, а не только заголовка, запускает восстановление (#110).
     /// </summary>
     public static ValueTask<SqlitePetStore> OpenAsync(string databasePath, StoreOpenOptions options, CancellationToken cancellationToken = default) =>
         OpenAsync(databasePath, options, Task.Delay, cancellationToken);
@@ -54,6 +55,9 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         async ValueTask<bool> Migrate()
         {
             await migrator.MigrateAsync(cancellationToken).ConfigureAwait(false);
+            // Миграция читает только заголовок страницы 1: битые страницы данных видны лишь
+            // quick_check, и иначе открытие возвращается успешно, а падает уже загрузка питомца (#110).
+            StoreIntegrity.EnsureIntact(databasePath);
             return true;
         }
 
@@ -76,8 +80,18 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
 
             var quarantine = Quarantine(databasePath, options.Clock ?? TimeProvider.System);
             File.Copy(backup, databasePath);
-            var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
-            return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, backup, quarantine), options.Clock ?? TimeProvider.System);
+            try
+            {
+                var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
+                return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, backup, quarantine), options.Clock ?? TimeProvider.System);
+            }
+            catch (SqliteException stillCorrupt) when (TransientRetry.IsCorruption(stillCorrupt))
+            {
+                // quick_check на копии — новый шаг: битый файл не должен уходить в хост как рабочий.
+                throw new PetStoreCorruptedException(
+                    $"Резервная копия «{backup}» тоже испорчена (код SQLite {stillCorrupt.SqliteExtendedErrorCode}), питомец не открыт.",
+                    stillCorrupt);
+            }
         }
     }
 
