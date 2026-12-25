@@ -60,6 +60,112 @@ public sealed class StoreResilienceTests
     }
 
     [Fact]
+    public void Verdict_TransientLock_PropagatesTransientCodeWithoutCorruptionDisguise()
+    {
+        // Здоровая база под временной блокировкой писателя: quick_check спотыкается о
+        // SQLITE_LOCKED, и она обязана дойти до повторов TransientRetry своим кодом. Иначе
+        // OpenAsync увидит «порчу», уведёт живую базу в карантин и откатит к старой копии (#110, ревью).
+        // Общий кэш (Cache=Shared) даёт детерминированный SQLITE_LOCKED без ожидания busy_timeout.
+        using var db = new TestDatabase();
+        CreatePlainDatabase(db.Path);
+        using var blocker = OpenSharedCacheConnection(db.Path);
+        using (var command = blocker.CreateCommand())
+        {
+            command.CommandText = "BEGIN IMMEDIATE; INSERT INTO t VALUES (1);";
+            command.ExecuteNonQuery();
+        }
+
+        using var reader = OpenSharedCacheConnection(db.Path);
+        var error = Assert.Throws<SqliteException>(() => StoreIntegrity.Verdict(reader));
+
+        Assert.True(TransientRetry.IsTransient(error), $"ожидалась временная ошибка, получен код {error.SqliteErrorCode}: {error.Message}");
+        Assert.False(TransientRetry.IsCorruption(error), "временная ошибка не должна выглядеть как порча");
+    }
+
+    [Fact]
+    public async Task OpenAsync_DatabaseUnderExclusiveLock_KeepsHealthyDatabaseInPlace()
+    {
+        // Открытие хостом живой базы под эксклюзивной блокировкой другой связи: временная
+        // ошибка — не порча, база остаётся на месте, карантин и откат не заводятся (#110, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 300);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+
+        using var blocker = OpenPlainConnection(db.Path);
+        HoldExclusiveLock(blocker, "SELECT count(*) FROM snapshots;");
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await SqlitePetStore.OpenAsync(
+                db.Path,
+                new StoreOpenOptions(RetryFor: TimeSpan.FromMilliseconds(200)),
+                TestContext.Current.CancellationToken);
+        });
+
+        var sqlite = Assert.IsAssignableFrom<SqliteException>(error);
+        Assert.True(TransientRetry.IsTransient(sqlite), $"ожидалась временная ошибка, получен код {sqlite.SqliteErrorCode}: {sqlite.Message}");
+        Assert.True(File.Exists(db.Path), "здоровая база обязана остаться на месте");
+        Assert.Empty(Directory.GetFiles(db.Directory, Path.GetFileName(db.Path) + ".corrupt-*"));
+    }
+
+    /// <summary>База вне WAL с таблицей для блокировщика: в журнале DELETE читатель честно спотыкается о блокировку.</summary>
+    private static void CreatePlainDatabase(string databasePath)
+    {
+        using var connection = OpenPlainConnection(databasePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE t (x); INSERT INTO t VALUES (0);";
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Захватывает и удерживает эксклюзивную блокировку файла: в режиме EXCLUSIVE она не
+    /// отпускается до закрытия соединения.
+    /// </summary>
+    private static void HoldExclusiveLock(SqliteConnection blocker, string access)
+    {
+        using (var pragma = blocker.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA locking_mode = EXCLUSIVE;";
+            pragma.ExecuteNonQuery();
+        }
+
+        using var command = blocker.CreateCommand();
+        command.CommandText = access;
+        command.ExecuteNonQuery();
+    }
+
+    private static SqliteConnection OpenPlainConnection(string databasePath)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
+        }.ToString());
+        connection.Open();
+        return connection;
+    }
+
+    /// <summary>
+    /// Соединение с общим кэшем: конфликты таблиц в нём — <c>SQLITE_LOCKED</c> почти сразу,
+    /// короткий <c>DefaultTimeout</c> убирает из ожидания лишние полминуты.
+    /// </summary>
+    private static SqliteConnection OpenSharedCacheConnection(string databasePath)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = false,
+            DefaultTimeout = 1,
+        }.ToString());
+        connection.Open();
+        return connection;
+    }
+
+    [Fact]
     public async Task CorruptedDatabase_IsRestoredFromTheLatestBackupAndKeptAside()
     {
         using var db = new TestDatabase();
