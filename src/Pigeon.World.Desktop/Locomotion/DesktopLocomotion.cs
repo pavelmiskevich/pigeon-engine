@@ -56,7 +56,10 @@ public sealed record LandedOnMonitor(PigeonRelocated Change) : LocomotionEvent;
 /// <summary>Поверхность под голубем исчезла, и он падает — хост сообщает симуляции потерю опоры.</summary>
 public sealed record FootingGone(DisplacementReason Reason) : LocomotionEvent;
 
-/// <summary>Голубь выпал из рук: пропал монитор, пока его несли. Жест переноса окончен (#53).</summary>
+/// <summary>
+/// Голубь выпал из рук: пропал монитор, над которым его несли. Жест переноса окончен (#53).
+/// Отключение исходного монитора удержания не рвёт — голубя несут уже над другим.
+/// </summary>
 public sealed record HoldBroken : LocomotionEvent;
 
 /// <summary>Скорости и времена локомоции в логических пикселях экрана (при масштабе 100 %).</summary>
@@ -312,13 +315,38 @@ public sealed class DesktopLocomotion
         ArgumentNullException.ThrowIfNull(changes);
 
         var events = new List<LocomotionEvent>();
-        if (changes.OfType<PigeonDisplaced>().LastOrDefault() is { } displaced)
+
+        // Голубя несут: держит его не тот монитор, с которого подняли, а тот, над которым он
+        // сейчас, — Carry переводит Body.Monitor, а мир меняет PigeonMonitor только при посадке.
+        // Удержание рвётся, только когда пропал монитор под голубем (#53).
+        if (IsHeld)
         {
-            if (IsHeld)
+            if ((Body.Monitor ?? _world.PigeonMonitor) is not { } carried || _world.Topology.Find(carried) is not null)
             {
-                events.Add(new HoldBroken());
+                return events;
             }
 
+            events.Add(new HoldBroken());
+            Abort();
+            if (_world.SurfaceBelow(Body.X, Body.Y) is { } under)
+            {
+                Fall(under, now, fromTop: false);
+            }
+            else if (_world.PigeonMonitor is { } refuge && _world.HomeSurface(refuge) is { } home)
+            {
+                Fall(home, now, fromTop: true);
+            }
+            else
+            {
+                Body = Body with { Gait = Gait.Hidden, Monitor = null };
+                _surface = null;
+            }
+
+            return events;
+        }
+
+        if (changes.OfType<PigeonDisplaced>().LastOrDefault() is { } displaced)
+        {
             Abort();
             if (displaced.To is { } to && _world.HomeSurface(to) is { } home)
             {

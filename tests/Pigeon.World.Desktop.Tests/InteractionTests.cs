@@ -451,8 +451,10 @@ public sealed class InteractionTests
     }
 
     [Fact]
-    public void MonitorGoneWhileHeld_LetsThePigeonGoWithAnEvent()
+    public void MonitorGoneUnderHeldPigeon_LetsThePigeonGoWithAnEvent()
     {
+        // #53: голубя несут над внешним монитором — Carry переводит Body.Monitor на него, а мир
+        // всё ещё считает голубя живущим на ноутбуке (MovePigeonTo бывает только при посадке).
         var desktop = new FakeDesktop { Topology = FakeDesktop.TwoMonitors() };
         var world = new DesktopWorld(desktop, FakeDesktop.FullProbe());
         world.Refresh();
@@ -461,13 +463,53 @@ public sealed class InteractionTests
         run.For(Frame);
         locomotion.PickUp(locomotion.Body.X, locomotion.Body.Y - 30, run.Now);
         locomotion.Carry(3500, 600);
-        world.MovePigeonTo(FakeDesktop.External);
+        Assert.Equal(FakeDesktop.External, locomotion.Body.Monitor);
+        Assert.Equal(FakeDesktop.Laptop, world.PigeonMonitor);
 
+        // Внешний монитор выключают — удержание рвётся, голубь падает на живой ноутбук.
         desktop.Topology = FakeDesktop.LaptopOnly();
         var events = locomotion.OnWorldChanged(world.Refresh(), run.Now);
 
         Assert.Contains(events, e => e is HoldBroken);
         Assert.False(locomotion.IsHeld);
+        run.For(TimeSpan.FromSeconds(4));
+        Assert.Equal((Gait.Stand, Floor), (locomotion.Body.Gait, locomotion.Body.Y));
+        Assert.Equal(FakeDesktop.Laptop, locomotion.Body.Monitor);
+
+        // Отпускание кнопки после выпавшего из рук голубя — не второе падение и не второй Drop
+        // (пустой Release после Abandon покрыт тестом AbandonedPress_IgnoresTheRestOfTheDrag).
+        var before = locomotion.Body;
+        locomotion.Drop(run.Now);
+        Assert.Equal(before, locomotion.Body);
+    }
+
+    [Fact]
+    public void OriginalMonitorGoneWhileHeldOverAnother_KeepsTheHold()
+    {
+        // #53: выключают исходный монитор, а голубя несут над живым — удержание не при чём.
+        var desktop = new FakeDesktop { Topology = FakeDesktop.TwoMonitors() };
+        var world = new DesktopWorld(desktop, FakeDesktop.FullProbe());
+        world.Refresh();
+        var locomotion = new DesktopLocomotion(world, new Pcg32(1, 2));
+        var run = new Run(locomotion);
+        run.For(Frame);
+        locomotion.PickUp(locomotion.Body.X, locomotion.Body.Y - 30, run.Now);
+        locomotion.Carry(3500, 600);
+
+        desktop.Topology = new DesktopTopology([FakeDesktop.ExternalScreen()], [], TaskbarsKnown: false);
+        var events = locomotion.OnWorldChanged(world.Refresh(), run.Now);
+
+        Assert.DoesNotContain(events, e => e is HoldBroken);
+        Assert.True(locomotion.IsHeld);
+
+        // Голубя по-прежнему можно нести, и он честно садится, когда его отпустят.
+        locomotion.Carry(3600, 700);
+        Assert.Equal(3600, locomotion.Body.X, 1e-9);
+        locomotion.Drop(run.Now);
+        run.For(TimeSpan.FromSeconds(4));
+
+        Assert.Equal((Gait.Stand, 1080), (locomotion.Body.Gait, locomotion.Body.Y));
+        Assert.Equal(FakeDesktop.External, locomotion.Body.Monitor);
     }
 
     [Fact]
