@@ -17,6 +17,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Pigeon.Desktop.Rendering/Pigeon.Desktop.Rendering.csproj" />
+    <!-- Собирается до тестов; запускается отдельным процессом в BakedCatalog, свои сборочные не нужны. -->
+    <ProjectReference Include="../../tools/Pigeon.SpriteBake/Pigeon.SpriteBake.csproj"
+                      ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>
