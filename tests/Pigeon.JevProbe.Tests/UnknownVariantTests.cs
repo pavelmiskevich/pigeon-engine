@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Pigeon.JevProbe.Tests;
 
@@ -8,7 +9,7 @@ namespace Pigeon.JevProbe.Tests;
 /// </summary>
 public sealed class UnknownVariantTests
 {
-    /// <summary>Вариант ситуации <c>late_night_toilet</c> — в взятых ситуациях его нет.</summary>
+    /// <summary>Вариант ситуации <c>late_night_toilet</c> — во взятых ситуациях его нет.</summary>
     private const string Foreign = "poop_taskbar_corner";
 
     private static readonly Scenario QuietMorning = ScenarioFor("quiet_morning");
@@ -53,7 +54,10 @@ public sealed class UnknownVariantTests
         Assert.Contains(Foreign, error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>Выбор вне списка отсекается так же — он отсекался и раньше, проверка осталась.</summary>
+    /// <summary>
+    /// Выбор вне списка отсекается — как и раньше, но распределение разбирается до проверки выбора:
+    /// комментарий про прежнее место стоит держать точным (#99).
+    /// </summary>
     [Fact]
     public void Parse_ChoiceOutsideTheSituation_IsASchemaError()
     {
@@ -62,6 +66,22 @@ public sealed class UnknownVariantTests
         var error = Assert.Throws<FormatException>(() => ResponseParser.Parse(body, QuietMorning));
 
         Assert.Contains(Foreign, error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Чужой choice и сломанное распределение одновременно: распределение разбирается первым, поэтому
+    /// ошибка приходит из него, а не из выбора. Классификация та же — обе ошибки схема, тест фиксирует
+    /// порядок проверок (#99).
+    /// </summary>
+    [Fact]
+    public void Parse_ForeignChoiceWithBrokenProbabilities_FailsOnTheDistributionFirst()
+    {
+        var root = JsonNode.Parse(JevFixtures.WithChoice(JevFixtures.Response(JevFixtures.Model, "quiet_morning"), Foreign))!.AsObject();
+        root["answers"]!["intent"]!["probabilities"]!["observe_cursor"] = "не число";
+
+        var error = Assert.Throws<InvalidOperationException>(() => ResponseParser.Parse(root.ToJsonString(), QuietMorning));
+
+        Assert.DoesNotContain(Foreign, error.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -154,6 +174,19 @@ public sealed class UnknownVariantTests
     }
 
     /// <summary>
+    /// Запись со сценарием, которого в каталоге уже нет (строка старше каталога): сверять не с чем,
+    /// ошибки нет — поведение сознательное, тест его фиксирует (#99).
+    /// </summary>
+    [Fact]
+    public void ProbeRecord_AScenarioThatIsNotInTheCatalog_IsNotChecked()
+    {
+        var scenarios = ScenarioCatalog.All.ToDictionary(s => s.Key, StringComparer.Ordinal);
+        var stale = StoredRecord(QuietMorning, Foreign, null) with { Situation = "no_such_situation" };
+
+        Assert.Null(stale.UnknownVariant(scenarios));
+    }
+
+    /// <summary>
     /// Строка ok с уже проставленной ошибкой проверяется на чужие варианты наравне с остальными:
     /// лишний фильтр по <c>Error</c> пропускал её к сводке и ронял её (#99).
     /// </summary>
@@ -176,7 +209,7 @@ public sealed class UnknownVariantTests
     public void Report_StoredFixtureRecords_AreReportedWithoutErrors()
     {
         var records = JevFixtures.SuccessfulResponses()
-            .Select(f => StoredProcedure(ScenarioFor(f.Situation), f.Model, f.Body))
+            .Select(f => ParsedRecord(ScenarioFor(f.Situation), f.Model, f.Body))
             .ToList();
 
         var summary = Report.Build(records);
@@ -209,7 +242,7 @@ public sealed class UnknownVariantTests
     };
 
     /// <summary>Запись как после разбора ответа фикстуры — то, что попало бы в results.jsonl.</summary>
-    private static ProbeRecord StoredProcedure(Scenario scenario, string model, string body)
+    private static ProbeRecord ParsedRecord(Scenario scenario, string model, string body)
     {
         var parsed = ResponseParser.Parse(body, scenario);
         return RoundTrip(new ProbeRecord
