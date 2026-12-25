@@ -36,7 +36,7 @@ internal static class TransientRetry
     private const int Busy = 5;
     private const int Locked = 6;
     private const int IoError = 10;
-    private const int Corrupt = 11;
+    internal const int Corrupt = 11;
     private const int NotADatabase = 26;
 
     private static readonly TimeSpan FirstDelay = TimeSpan.FromMilliseconds(50);
@@ -85,8 +85,6 @@ internal static class TransientRetry
 /// <summary>Проверка целостности базы — при открытии и перед резервной копией (#110).</summary>
 internal static class StoreIntegrity
 {
-    private const int Corrupt = 11;
-
     /// <summary>
     /// Вердикт <c>PRAGMA quick_check(1)</c>: <c>"ok"</c> или первое замечание. Миграция читает только
     /// заголовок страницы 1, поэтому без этой проверки битые страницы данных видны лишь при первой
@@ -98,9 +96,11 @@ internal static class StoreIntegrity
         {
             return SqliteConnections.Scalar<string>(connection, "PRAGMA quick_check(1);");
         }
-        catch (SqliteException exception)
+        catch (SqliteException exception) when (TransientRetry.IsCorruption(exception))
         {
             // Часть повреждений SQLite сообщает не строкой вердикта, а исключением при обходе.
+            // Временные коды (BUSY, LOCKED, IOERR) пробрасываем как есть: их повторяет
+            // TransientRetry, и живая база под блокировкой не уедет в карантин (#110, ревью).
             return exception.Message;
         }
     }
@@ -111,11 +111,18 @@ internal static class StoreIntegrity
     /// </summary>
     public static void EnsureIntact(string databasePath)
     {
+        // Проверка не должна создавать базу: с ReadWriteCreate хелпер молча открыл бы
+        // пустую там, где файла не было (#110, ревью).
+        if (!File.Exists(databasePath))
+        {
+            throw new FileNotFoundException("Нет базы питомца для проверки целостности.", databasePath);
+        }
+
         using var connection = SqliteConnections.Open(databasePath);
         var verdict = Verdict(connection);
         if (!string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
         {
-            throw new SqliteException($"База «{databasePath}» не прошла проверку целостности: {verdict}", Corrupt, Corrupt);
+            throw new SqliteException($"База «{databasePath}» не прошла проверку целостности: {verdict}", TransientRetry.Corrupt, TransientRetry.Corrupt);
         }
     }
 }

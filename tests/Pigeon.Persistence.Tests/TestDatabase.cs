@@ -69,14 +69,26 @@ internal sealed class TestDatabase : IDisposable
     /// </summary>
     public static void DamageDataPages(string databasePath)
     {
-        using var file = new FileStream(databasePath, FileMode.Open, FileAccess.ReadWrite);
-        var garbage = new byte[PageSize];
-        Array.Fill(garbage, byte.MaxValue);
-        file.Seek(PageSize, SeekOrigin.Begin);
-        while (file.Position < file.Length)
+        using (var file = new FileStream(databasePath, FileMode.Open, FileAccess.ReadWrite))
         {
-            file.Write(garbage, 0, (int)Math.Min(garbage.Length, file.Length - file.Position));
+            if (file.Length <= PageSize)
+            {
+                throw new InvalidOperationException("В базе нет страниц данных, портить нечего: проверка потеряла бы смысл.");
+            }
+
+            var garbage = new byte[PageSize];
+            Array.Fill(garbage, byte.MaxValue);
+            file.Seek(PageSize, SeekOrigin.Begin);
+            while (file.Position < file.Length)
+            {
+                file.Write(garbage, 0, (int)Math.Min(garbage.Length, file.Length - file.Position));
+            }
         }
+
+        // В нечекпоинченном WAL могут лежать целые страницы — убираем спутниковые файлы,
+        // чтобы испорченные страницы основной базы были действительно видны (#110, ревью).
+        File.Delete(databasePath + "-wal");
+        File.Delete(databasePath + "-shm");
     }
 
     public void Dispose()
