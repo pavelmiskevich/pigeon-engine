@@ -25,4 +25,9 @@
     <ProjectReference Include="../../src/Pigeon.World.City.Generation/Pigeon.World.City.Generation.csproj" />
   </ItemGroup>
 
+  <!-- Страж фикстур пользуется правилами приватности прогона: то же правило, что и при записи ответов. -->
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Pigeon.JevProbe/Pigeon.JevProbe.csproj" />
+  </ItemGroup>
+
 </Project>
