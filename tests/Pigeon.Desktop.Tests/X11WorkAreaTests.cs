@@ -54,6 +54,22 @@ public sealed class X11WorkAreaTests
         Assert.Null(area);
     }
 
+    // Гигантский индекс стола в _NET_CURRENT_DESKTOP: при сужении nuint до int старшие биты терялись
+    // (1 << 32 превращалось в нулевой стол), а (desktop + 1) * 4 переполнялось в отрицательное число
+    // и проваливалось в workArea[-4] с IndexOutOfRangeException.
+    [Theory]
+    [InlineData(0x2000_0000UL)]
+    [InlineData(0x7FFF_FFFFUL)]
+    [InlineData(1UL << 32)]
+    [InlineData(0xFFFF_FFFFUL)]
+    public void ForDesktop_HugeDesktopIndexFallsBackWithoutCrashOrTruncation(ulong desktop)
+    {
+        var (area, exact) = X11WorkArea.ForDesktop(TwoDesktops, [(nuint)desktop]);
+
+        Assert.Equal(new PixelRect(0, 0, 3840, 1040), area);
+        Assert.False(exact);
+    }
+
     [Fact]
     public void ForMonitor_CutsSharedAreaToOwnBounds()
     {
