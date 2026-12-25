@@ -253,7 +253,13 @@ public sealed class OverlayWindow : IDisposable
                 overlay.Raise(PointerAction.CaptureLost);
                 return IntPtr.Zero;
             case WmMouseMove when Windows.TryGetValue(window, out var overlay):
-                overlay.TrackLeave();
+                // Во время перетаскивания курсор законно не в окне, а TrackMouseEvent за окном
+                // отвечает WM_MOUSELEAVE почти сразу — на каждое движение выходил бы шторм Leave (#53).
+                if (!overlay._pressed)
+                {
+                    overlay.TrackLeave();
+                }
+
                 overlay.Raise(overlay._pressed ? PointerAction.Drag : PointerAction.Hover);
                 return IntPtr.Zero;
             case WmMouseLeave when Windows.TryGetValue(window, out var overlay):
