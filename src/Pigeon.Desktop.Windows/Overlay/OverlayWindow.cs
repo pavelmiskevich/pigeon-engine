@@ -203,6 +203,26 @@ public sealed class OverlayWindow : IDisposable
         _trackingLeave = TrackMouseEvent(ref info);
     }
 
+    /// <summary>
+    /// Забыть нажатие, не дожидаясь отпускания кнопки: голубь выпал из рук, окно больше не должно
+    /// перехватывать мышь у других окон (#53). Событий нет — ни <see cref="PointerAction.CaptureLost"/>,
+    /// ни <see cref="PointerAction.LeftUp"/>: жест уже завершён своей стороной, и пара ему подана.
+    /// </summary>
+    public void AbandonPress()
+    {
+        if (!_pressed)
+        {
+            return;
+        }
+
+        // Снять _pressed до ReleaseCapture: WM_CAPTURECHANGED застанет нажатие забытым и не вызовет CaptureLost.
+        _pressed = false;
+        if (GetCapture() == Handle)
+        {
+            ReleaseCapture();
+        }
+    }
+
     private static IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam)
     {
         switch (message)

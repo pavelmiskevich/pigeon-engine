@@ -115,7 +115,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                         simulation.Submit(new FootingLost(displaced.Reason));
                     }
 
-                    Report(locomotion.OnWorldChanged(changes, now), simulation, gestures);
+                    Report(locomotion.OnWorldChanged(changes, now), simulation, gestures, pigeon);
                 }
 
                 while (pointer.TryDequeue(out var input))
@@ -180,7 +180,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 else
                 {
                     locomotion.Execute(state.Intent, state.IntentTarget, state.IntentStartedTick);
-                    Report(locomotion.Update(now), simulation, gestures);
+                    Report(locomotion.Update(now), simulation, gestures, pigeon);
                     body = locomotion.Body;
                 }
 
@@ -357,9 +357,10 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
 
     /// <summary>
     /// События локомоции — в симуляцию: результат исполнения и потеря опоры. Голубь, выпавший из
-    /// рук, заканчивает жест переноса: в журнале у <c>UserPickedUp</c> есть пара (#53).
+    /// рук, заканчивает жест переноса: в журнале у <c>UserPickedUp</c> есть пара (#53). Окно оверлея
+    /// при этом отпускает захват мыши — иначе до отпускания кнопки ввод не шёл бы другим окнам.
     /// </summary>
-    private static void Report(IReadOnlyList<LocomotionEvent> events, PigeonSimulation simulation, PointerGestures gestures)
+    private static void Report(IReadOnlyList<LocomotionEvent> events, PigeonSimulation simulation, PointerGestures gestures, OverlayWindow pigeonOverlay)
     {
         foreach (var e in events)
         {
@@ -373,6 +374,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     break;
                 case HoldBroken:
                     gestures.Abandon();
+                    pigeonOverlay.AbandonPress();
                     simulation.Submit(new UserDropped());
                     break;
             }
