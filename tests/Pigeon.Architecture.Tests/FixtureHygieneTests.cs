@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Pigeon.JevProbe;
 
 namespace Pigeon.Architecture.Tests;
@@ -9,7 +8,7 @@ namespace Pigeon.Architecture.Tests;
 /// ни ключей, ни идентификаторов аккаунта. Ответ OpenRouter с ошибкой содержит <c>user_id</c>
 /// владельца ключа, поэтому фикстуры после перезаписи проверяются здесь.
 /// </summary>
-public sealed partial class FixtureHygieneTests : IDisposable
+public sealed class FixtureHygieneTests : IDisposable
 {
     /// <summary>Идентификатор владельца ключа: в ошибке авторизации он лежит не на верхнем уровне.</summary>
     private const string AccountUuid = "3f2b6c1e-9a4d-4a11-8f2c-7d5e0b1c4a22";
@@ -40,18 +39,6 @@ public sealed partial class FixtureHygieneTests : IDisposable
         Assert.NotEmpty(FixtureFiles());
     }
 
-    [Theory]
-    [MemberData(nameof(FixtureFiles))]
-    public void Fixture_HasNoSecretsOrAccountIds(string relativePath)
-    {
-        var text = File.ReadAllText(Path.Combine(RepositoryLayout.Root, relativePath));
-
-        Assert.DoesNotMatch(ApiKey(), text);
-        Assert.DoesNotMatch(AccountId(), text);
-        Assert.DoesNotContain("\"user_id\"", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("Bearer ", text, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// Ошибка авторизации несёт аккаунт в глубине дерева: <c>user_id</c> и <c>trace_id</c> в
     /// <c>error</c>, <c>request_id</c> в варианте ответа, почта и числовой id в <c>error.account</c>.
@@ -68,7 +55,10 @@ public sealed partial class FixtureHygieneTests : IDisposable
         }
     }
 
-    /// <summary>Значения аккаунта не остаются в тексте — ни UUID, ни числовой id, ни почта (#68).</summary>
+    /// <summary>
+    /// Значения аккаунта не остаются в тексте — ни UUID, ни почта; числовой id уходит вместе
+    /// с ключом <c>account</c>, а числовые значения в обычных полях список не трогает (#68).
+    /// </summary>
     [Fact]
     public void FixtureWriter_StripsAccountValuesAtAnyDepth()
     {
@@ -117,13 +107,92 @@ public sealed partial class FixtureHygieneTests : IDisposable
         Assert.True(problem is null, $"{relativePath}: {problem}");
     }
 
-    /// <summary>Страж не пропускает аккаунт, спрятанный вложеннее верхнего уровня (#68).</summary>
-    [Fact]
-    public void SharedRules_CatchAccountDataBelowTheTopLevel()
+    /// <summary>
+    /// Страж не пропускает аккаунт, спрятанный вложеннее верхнего уровня, и говорит, где именно он
+    /// лежит: вложенный ключ аккаунта, нефиксированный id генерации и значение внутри глубокой
+    /// строки. Верхний уровень каждого случая чист — проверка обязана проваливаться в дерево (#68).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(NestedAccountDataCases))]
+    public void SharedRules_CatchAccountDataBelowTheTopLevel(string response, string path)
     {
-        var problem = FixturePrivacy.FindAccountData(JsonNode.Parse(ResponseWithNestedAccountData()));
+        var problem = FixturePrivacy.FindAccountData(JsonNode.Parse(response));
 
         Assert.NotNull(problem);
+        Assert.StartsWith(path + ":", problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>Случаи для стража: нарушение только в глубине дерева, путь первого нарушения.</summary>
+    public static TheoryData<string, string> NestedAccountDataCases() => new()
+    {
+        { NestedErrorWithUserId(), "$.error.user_id" },
+        { NestedUnfixedGenerationId(), "$.provider_metadata.id" },
+        { NestedSecretInMessage(), "$.error.message" },
+        { ResponseWithNestedAccountData(), "$.answers.intent.request_id" },
+    };
+
+    /// <summary>
+    /// Имя ключа аккаунта узнаётся и с окончанием: <c>account_number</c>, <c>user_name</c>,
+    /// <c>api_key_hash</c> и другие суффиксные варианты раньше проходили проверку (#68).
+    /// </summary>
+    [Theory]
+    [InlineData("account_number")]
+    [InlineData("account_name")]
+    [InlineData("email_address")]
+    [InlineData("user_name")]
+    [InlineData("username")]
+    [InlineData("user_id_hash")]
+    [InlineData("request_id_header")]
+    [InlineData("api_key_hash")]
+    public void SharedRules_CatchAccountKeysWithSuffixes(string key)
+    {
+        var response = new JsonObject { ["usage"] = new JsonObject { [key] = 42 } }.ToJsonString();
+
+        var problem = FixturePrivacy.FindAccountData(JsonNode.Parse(response));
+
+        Assert.True(problem is not null && problem.StartsWith($"$.usage.{key}", StringComparison.Ordinal), problem ?? "нарушение не найдено");
+    }
+
+    /// <summary>Счётчики токенов из контракта — не ключи аккаунта: маркер <c>token</c> только как суффикс.</summary>
+    [Theory]
+    [InlineData("input_tokens")]
+    [InlineData("output_tokens")]
+    public void SharedRules_KeepContractTokenCounters(string key)
+    {
+        Assert.False(FixturePrivacy.IsAccountKey(key));
+    }
+
+    /// <summary>Идентификатор генерации в любом регистре — тоже идентификатор генерации: запись чинит его (#68).</summary>
+    [Fact]
+    public void FixtureWriter_FixesGenerationIdInAnyCase()
+    {
+        var written = WriteFixture(new JsonObject { ["ID"] = "gen-7f3a-9b21", ["provider"] = "TypeSafe" }.ToJsonString());
+
+        Assert.DoesNotContain("gen-7f3a-9b21", written, StringComparison.Ordinal);
+        Assert.Contains("gen-dec-fixture", written, StringComparison.Ordinal);
+    }
+
+    /// <summary>И страж находит нефиксированный id в любом регистре, с фактическим именем ключа в пути (#68).</summary>
+    [Fact]
+    public void SharedRules_CatchGenerationIdInAnyCase()
+    {
+        var problem = FixturePrivacy.FindAccountData(JsonNode.Parse("""{"error":{"Id":"gen-7f3a-9b21"}}"""));
+
+        Assert.NotNull(problem);
+        Assert.StartsWith("$.error.Id:", problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Числовой id аккаунта под именем генерации — тоже нарушение: значения сверяются только
+    /// строковые, но сам ключ <c>Id</c> не зафиксирован, и страж это видит (#68).
+    /// </summary>
+    [Fact]
+    public void SharedRules_CatchNumericGenerationIdNested()
+    {
+        var problem = FixturePrivacy.FindAccountData(JsonNode.Parse("""{"id":"gen-dec-fixture","meta":{"Id":123456}}"""));
+
+        Assert.NotNull(problem);
+        Assert.StartsWith("$.meta.Id:", problem, StringComparison.Ordinal);
     }
 
     /// <summary>Записанная фикстура проходит тем же правилам, что и страж: чистка и проверка не расходятся.</summary>
@@ -155,6 +224,26 @@ public sealed partial class FixtureHygieneTests : IDisposable
         Assert.DoesNotContain(OwnerEmail, redacted, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Bearer-заголовок вычищается целиком: если сначала подставить ключ, от <c>Bearer &lt;ключ&gt;</c>
+    /// остаётся «Bearer ***» — шапка без токена, которую уже не видит правило Bearer-токена (#68).
+    /// </summary>
+    [Fact]
+    public void DecisionsClient_RedactsBearerHeaderWholesale()
+    {
+        using var client = new DecisionsClient(FakeCredential);
+        // Фейковый ключ собран склейкой: литерал, совпадающий с правилом поиска, не должен
+        // появляться в исходниках — его ловят сканеры секретов, а правило живёт здесь же рядом.
+        var fakeKey = "sk" + "-or-" + "test-test-test-test-test";
+        var text = $"Authorization: Bearer {FakeCredential}; ключ {fakeKey}";
+
+        var redacted = client.Redact(text);
+
+        Assert.DoesNotContain("Bearer ", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(FakeCredential, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(fakeKey, redacted, StringComparison.Ordinal);
+    }
+
     public void Dispose()
     {
         try
@@ -180,10 +269,37 @@ public sealed partial class FixtureHygieneTests : IDisposable
         return File.ReadAllText(Path.Combine(_scratch, "typesafe_jev-1.13", "ok-nested.json"));
     }
 
+    /// <summary>Верхний уровень чист; в <c>error</c> прятается <c>user_id</c> владельца ключа.</summary>
+    private static string NestedErrorWithUserId() => new JsonObject
+    {
+        ["id"] = FixturePrivacy.FixedGenerationId,
+        ["model"] = "typesafe/jev-1.13-20260917",
+        ["error"] = new JsonObject { ["code"] = "unauthorized", ["user_id"] = AccountUuid },
+    }.ToJsonString();
+
+    /// <summary>Верхний уровень чист; id генерации в <c>provider_metadata</c> не зафиксирован.</summary>
+    private static string NestedUnfixedGenerationId() => new JsonObject
+    {
+        ["id"] = FixturePrivacy.FixedGenerationId,
+        ["provider"] = "TypeSafe",
+        ["provider_metadata"] = new JsonObject { ["id"] = "gen-7f3a-9b21", ["region"] = "eu" },
+    }.ToJsonString();
+
+    /// <summary>Верхний уровень чист; в тексте <c>error.message</c> — UUID владельца и его почта.</summary>
+    private static string NestedSecretInMessage() => new JsonObject
+    {
+        ["id"] = FixturePrivacy.FixedGenerationId,
+        ["error"] = new JsonObject
+        {
+            ["code"] = "unauthorized",
+            ["message"] = $"no access for {AccountUuid}; owner {OwnerEmail}",
+        },
+    }.ToJsonString();
+
     /// <summary>Ответ как его отдаёт OpenRouter с ошибкой авторизации: аккаунт в глубине дерева.</summary>
     private static string ResponseWithNestedAccountData() => new JsonObject
     {
-        ["id"] = "gen-7f3a-9b21",
+        ["id"] = FixturePrivacy.FixedGenerationId,
         ["model"] = "typesafe/jev-1.13-20260917",
         ["provider"] = "TypeSafe",
         ["answers"] = new JsonObject
@@ -218,10 +334,4 @@ public sealed partial class FixtureHygieneTests : IDisposable
             },
         },
     }.ToJsonString();
-
-    [GeneratedRegex(@"sk-or-[A-Za-z0-9-]{16,}")]
-    private static partial Regex ApiKey();
-
-    [GeneratedRegex(@"\buser_[A-Za-z0-9]{20,}\b")]
-    private static partial Regex AccountId();
 }

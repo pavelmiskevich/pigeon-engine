@@ -5,13 +5,15 @@
     выбора Jev с Autonomous. Ключ OpenRouter читается только из переменной окружения
     OPENROUTER_API_KEY и никуда не записывается.
   -->
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-  </PropertyGroup>
-
-  <!-- Страж фикстур проверяет очистку и чистку клиента напрямую; классы тулзы остаются внутренними. -->
+  <!-- Страж фикстур проверяет очистку и чистку клиента напрямую; классы тулзы остаются внутренними.
+       Блок стоит до PropertyGroup: после совместного мерджа с #138 его ItemGroup и этот сливаются
+       автоматически (проверено git merge-tree), а на одном месте с чужим блоком был бы конфликт. -->
   <ItemGroup>
     <InternalsVisibleTo Include="Pigeon.Architecture.Tests" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
 
 </Project>

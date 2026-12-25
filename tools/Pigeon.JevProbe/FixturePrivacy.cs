@@ -21,14 +21,22 @@ internal static partial class FixturePrivacy
     public const string GenerationIdKey = "id";
 
     /// <summary>
-    /// Окончания имён ключей аккаунта (сравнение нормализованное: без регистра и разделителей).
-    /// Такой ключ вырезается целиком вместе со значением, на любой глубине дерева.
+    /// Маркеры имён ключей аккаунта (#68: шаблоны вида <c>*user*</c>), ищутся вхождением в
+    /// нормализованное имя (без регистра и разделителей): такой ключ вырезается целиком вместе со
+    /// значением, на любой глубине дерева. Окончание здесь — только <see cref="AccountKeySuffixes"/>.
     /// </summary>
     public static readonly IReadOnlyList<string> AccountKeyMarkers =
     [
-        "userid", "accountid", "account", "email", "requestid", "traceid",
-        "apikey", "authorization", "token", "secret", "password",
+        "userid", "username", "account", "email", "requestid", "traceid",
+        "apikey", "authorization", "secret", "password",
     ];
+
+    /// <summary>
+    /// Маркеры-окончания: вхождение угадало бы и поля контракта. <c>token</c> лишь как суффикс —
+    /// иначе вырезались бы счётчики <c>input_tokens</c> и <c>output_tokens</c>, а <c>account_number</c>
+    /// или <c>api_key_hash</c> без суффиксной половины ловит верхний список.
+    /// </summary>
+    public static readonly IReadOnlyList<string> AccountKeySuffixes = ["token"];
 
     /// <summary>
     /// Образцы значений: ищутся в любом тексте ответа, независимо от имени ключа — провайдеры зовут
@@ -49,6 +57,9 @@ internal static partial class FixturePrivacy
     /// <summary>Вычищает из текста ключ аккаунта и все значения из списка.</summary>
     public static string Redact(string text, string? apiKey = null)
     {
+        // Bearer-заголовок — первым: замена ключа раньше оставит «Bearer ***», и шапка переживёт чистку.
+        text = BearerToken().Replace(text, RedactedValue);
+
         if (!string.IsNullOrEmpty(apiKey))
         {
             text = text.Replace(apiKey, RedactedValue, StringComparison.Ordinal);
@@ -77,7 +88,7 @@ internal static partial class FixturePrivacy
                     {
                         obj.Remove(key);
                     }
-                    else if (string.Equals(key, GenerationIdKey, StringComparison.Ordinal))
+                    else if (string.Equals(key, GenerationIdKey, StringComparison.OrdinalIgnoreCase))
                     {
                         obj[key] = JsonValue.Create(FixedGenerationId);
                     }
@@ -108,11 +119,15 @@ internal static partial class FixturePrivacy
     /// </summary>
     public static string? FindAccountData(JsonNode? node) => Find(node, "$");
 
-    /// <summary>Имя ключа принадлежит аккаунту, если после нормализации кончается одним из маркеров.</summary>
+    /// <summary>
+    /// Имя ключа принадлежит аккаунту, если после нормализации содержит маркер или кончается
+    /// маркером-окончанием.
+    /// </summary>
     public static bool IsAccountKey(string key)
     {
         var normalized = Normalize(key);
-        return AccountKeyMarkers.Any(marker => normalized.EndsWith(marker, StringComparison.Ordinal));
+        return AccountKeyMarkers.Any(marker => normalized.Contains(marker, StringComparison.Ordinal))
+            || AccountKeySuffixes.Any(marker => normalized.EndsWith(marker, StringComparison.Ordinal));
     }
 
     private static void ScrubChild(JsonNode? child, Action<JsonNode?> replace)
@@ -139,10 +154,12 @@ internal static partial class FixturePrivacy
                         return $"{path}.{pair.Key}: ключ аккаунта";
                     }
 
-                    if (string.Equals(pair.Key, GenerationIdKey, StringComparison.Ordinal)
-                        && pair.Value?.ToJsonString() != JsonSerializer.Serialize(FixedGenerationId))
+                    if (string.Equals(pair.Key, GenerationIdKey, StringComparison.OrdinalIgnoreCase)
+                        && (pair.Value is not JsonValue idValue
+                            || idValue.GetValueKind() != JsonValueKind.String
+                            || idValue.GetValue<string>() != FixedGenerationId))
                     {
-                        return $"{path}.id: идентификатор генерации не заменён фиксированным";
+                        return $"{path}.{pair.Key}: идентификатор генерации не заменён фиксированным";
                     }
 
                     if (Find(pair.Value, $"{path}.{pair.Key}") is { } nested)
