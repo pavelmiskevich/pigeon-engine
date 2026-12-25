@@ -293,7 +293,59 @@ public sealed class StoreResilienceTests
             await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
 
         Assert.True(File.Exists(db.Path), "испорченная база остаётся на месте — её можно починить вручную");
-        Assert.Equal(before.Order().ToList(), Directory.EnumerateFiles(backups, "pigeon-*.db").Order().ToList());
+        Assert.Equal(before.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
+    }
+
+    [Fact]
+    public async Task Restoration_SkipsTheFreshBackupWithDamagedDataPagesAndTakesTheUsableOne()
+    {
+        // Заголовок свежей копии цел, страницы данных битые: кандидат обязан отвалиться ещё до
+        // карантина и установки, а на место базы встать должна старшая исправная копия (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var older = rotator.CreateBackup(Now.AddDays(-1));
+        var fresher = rotator.CreateBackup(Now);
+        TestDatabase.DamageDataPages(fresher);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(older, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+        Assert.True(File.Exists(fresher), "отброшенная копия остаётся в каталоге копий");
+    }
+
+    [Fact]
+    public async Task Restoration_WhenEveryBackupHasDamagedDataPages_KeepsTheOriginalInPlace()
+    {
+        // Все копии с целым заголовком, но битыми страницами данных: ни одна не пригодна,
+        // поэтому оригинал обязан остаться на своём пути — перебор не имеет права ни карантинить
+        // его, ни ставить на место базы непроверенного кандидата (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var copies = new[] { rotator.CreateBackup(Now.AddDays(-1)), rotator.CreateBackup(Now) };
+        foreach (var copy in copies)
+        {
+            TestDatabase.DamageDataPages(copy);
+        }
+
+        TestDatabase.DamageDataPages(db.Path);
+        var original = await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
+            await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
+
+        Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken));
+        Assert.Empty(Directory.EnumerateFiles(db.Directory, "*.corrupt-*"));
+        Assert.Equal(copies.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
     }
 
     /// <summary>Затирает начало файла произвольным текстом: заголовок SQLite больше не читается.</summary>
