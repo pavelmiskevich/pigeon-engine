@@ -12,13 +12,18 @@
 #     ubuntu:24.04 bash /scripts/run-headless.sh
 #
 # Результат — по одному JSON на окружение в /out. В JSON нет имени машины и пользователя.
-# Прогон возвращается nonzero, если хотя бы одно окружение не отдало валидный JSON (#66): пустой
-# или битый отчёт иначе выглядит как состоявшаяся проба в матрице возможностей.
+# Прогон возвращается nonzero, если хотя бы одно окружение не отдало валидный JSON или не поднялся
+# композитор (#66): пустой или битый отчёт и пропуск окружения иначе выглядят как состоявшаяся
+# проверка в матрице возможностей.
 set -uo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
-# Тома с Windows-хоста приходят без бита исполнения.
-cp /probe/pigeon-probe /tmp/pigeon-probe && chmod +x /tmp/pigeon-probe
+# Тома с Windows-хоста приходят без бита исполнения. Без проба нечем — выходим сразу,
+# иначе все окружения ошибочно запишутся в «неотдавшие JSON», а не в сорванный прогон.
+if ! cp /probe/pigeon-probe /tmp/pigeon-probe || ! chmod +x /tmp/pigeon-probe; then
+  echo "Не удалось подготовить /tmp/pigeon-probe из /probe — пробировать нечем" >&2
+  exit 1
+fi
 PROBE=/tmp/pigeon-probe
 OUT=/out
 mkdir -p "$OUT"
@@ -26,13 +31,19 @@ export XDG_RUNTIME_DIR=/tmp/xdg
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 
 echo "Установка окружений..."
-apt-get update -qq || echo "apt update не удался — часть окружений может не подняться"
-# stderr остаётся видимым: без пакетов окружение не поднимется, и это должно быть видно в логе,
-# а не списано на «часть пакетов не установилась».
-apt-get install -y -qq --no-install-recommends \
+# Провал apt-get не глотаем: без пакетов окружения не поднимутся, и молчаливое «часть не
+# установилась» иначе тонет в тех же «окружения не поднялись» в конце. stderr остаётся видимым.
+if ! apt-get update -qq; then
+  echo "apt-get update не удался — окружения не установятся" >&2
+  exit 1
+fi
+if ! apt-get install -y -qq --no-install-recommends \
   xvfb openbox picom x11-utils libxss1 libxrandr2 libxext6 \
   libwayland-client0 sway weston mutter kwin-wayland dbus dbus-x11 \
-  libcap2-bin ca-certificates > /dev/null || echo "часть пакетов не установилась"
+  libcap2-bin ca-certificates jq > /dev/null; then
+  echo "apt-get install не удался — прогон без окружений не состоится" >&2
+  exit 1
+fi
 
 # У kwin_wayland есть file capabilities (cap_sys_nice); в непривилегированном контейнере
 # такой бинарник не запускается, поэтому снимаем их в копии внутри контейнера.
@@ -45,17 +56,23 @@ run() {
   local name=$1
   shift
   local code=0
+  local report="$OUT/$name.json"
   # Зависшую пробу нельзя ждать вечно: ожидание сокета ограничено, проба — тоже.
-  timeout 60 "$PROBE" --json "$@" > "$OUT/$name.json" 2> "$OUT/$name.err" || code=$?
-  local level
-  level=$(grep -o '"level": "L[0-3]"' "$OUT/$name.json" 2> /dev/null | head -1)
-  if [ "$code" -ne 0 ] || [ -z "$level" ]; then
+  # Отчёт сначала в .partial и попадает в /out только после проверки всем файлом: grep по полю
+  # level пропускал обрезанный JSON, где это поле осталось в начале файла.
+  timeout 60 "$PROBE" --json "$@" > "$report.partial" 2> "$OUT/$name.err" || code=$?
+  local level=""
+  if [ "$code" -eq 0 ] && jq -e '.level | test("^L[0-3]$")' "$report.partial" > /dev/null 2>&1; then
+    level=$(jq -r '.level' "$report.partial")
+  fi
+  if [ -z "$level" ]; then
     # Пустой, текстовый или обрезанный отчёт и ненулевой код не оставляем в /out как результат.
     echo "$name: невалидный отчёт (код $code), см. $name.err"
-    rm -f "$OUT/$name.json"
+    rm -f "$report.partial" "$report"
     failed+=("$name")
     return
   fi
+  mv "$report.partial" "$report"
   echo "$name: $level"
 }
 
@@ -128,11 +145,15 @@ else
 fi
 stop_all
 
-if [ ${#missing[@]} -gt 0 ]; then
-  echo "Окружения не поднялись, проверка в них не проводилась: ${missing[*]}"
-fi
-if [ ${#failed[@]} -gt 0 ]; then
-  echo "Несостоявшиеся пробы: ${failed[*]} — см. $OUT/*.err"
+# Неподнявшееся окружение — не «так вышло», а несостоявшаяся проверка: код выхода nonzero,
+# чтобы такой прогон не приняли как результат для матрицы.
+if [ ${#missing[@]} -gt 0 ] || [ ${#failed[@]} -gt 0 ]; then
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "Окружения не поднялись, проверка в них не проводилась: ${missing[*]}"
+  fi
+  if [ ${#failed[@]} -gt 0 ]; then
+    echo "Несостоявшиеся пробы: ${failed[*]} — см. $OUT/*.err"
+  fi
   exit 1
 fi
 
