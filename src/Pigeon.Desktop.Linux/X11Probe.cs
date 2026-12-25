@@ -56,9 +56,10 @@ internal static class X11Probe
         var wmName = WindowManagerName(display, root);
         var compositing = XGetSelectionOwner(display, XInternAtom(display, $"_NET_WM_CM_S{screen}", false)) != 0;
         var scale = XftScale(display);
-        var (workArea, workAreaIsForActiveDesktop) = X11WorkArea.ForDesktop(
+        var (workArea, workAreaState) = X11WorkArea.ForDesktop(
             GetAtoms(display, root, "_NET_WORKAREA"), GetAtoms(display, root, "_NET_CURRENT_DESKTOP"));
         var monitors = Monitors(display, root, scale, workArea);
+        var workAreaNote = X11WorkArea.FormatLimitationNote(workAreaState, monitors.Count);
         var windows = GetAtoms(display, root, "_NET_CLIENT_LIST_STACKING");
         var hasShape = Try(() => XShapeQueryExtension(display, out _, out _));
         var hasRandr = Try(() => XRRQueryExtension(display, out _, out _));
@@ -81,7 +82,7 @@ internal static class X11Probe
             monitors.Count > 0
                 ? new(Capability.MonitorEnumeration, CapabilityStatus.Limited, "XRandR (XRRGetMonitors)",
                     "масштаб в X11 глобальный (Xft.dpi), не для каждого монитора"
-                    + (workAreaIsForActiveDesktop ? null : "; рабочая область — общая оценка: оконный менеджер не дал _NET_CURRENT_DESKTOP"))
+                    + (workAreaNote is null ? null : $"; {workAreaNote}"))
                 : new(Capability.MonitorEnumeration, CapabilityStatus.Unavailable, "XRandR", "мониторы не найдены"),
             new(Capability.MonitorEvents, hasRandr ? CapabilityStatus.Available : CapabilityStatus.Unavailable, "RRScreenChangeNotify",
                 Verified: false),
