@@ -14,5 +14,5 @@ public static class ScreenScale
 
     /// <summary>Масштаб монитора для расчёта под точкой; <c>null</c>, нуль, NaN или ∞ — <see cref="Fallback"/>.</summary>
     public static double Normalize(double? scale) =>
-        scale is { } value && double.IsFinite(value) && value > 0 ? value : Fallback;
+        scale is { } value && Denominator.IsUsable(value) ? value : Fallback;
 }

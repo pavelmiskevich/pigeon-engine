@@ -49,12 +49,42 @@ public sealed class MonitorScaleTests
 
     [Theory]
     [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void MonitorState_RejectsScaleRewrittenByWith(double scale)
+    {
+        // with { Scale = ... } присваивает новое значение через сеттер, минуя инициализатор:
+        // проверка обязана жить и в сеттере init, иначе копия монитора обходит защиту топологии.
+        var monitor = FakeDesktop.ExternalScreen();
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => monitor with { Scale = scale });
+
+        Assert.Equal("Scale", error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
     [InlineData(double.NaN)]
     public void Surface_RejectsScaleItCannotDivideBy(double scale)
     {
         // Surface — публичный тип: его LogicalLength тоже делит на масштаб.
         var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
             new Surface(new PlaceKey("desktop/external/floor"), SurfaceKind.Floor, FakeDesktop.External, 1080, 0, 1920, scale));
+
+        Assert.Equal("Scale", error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Surface_RejectsScaleRewrittenByWith(double scale)
+    {
+        var surface = new Surface(new PlaceKey("desktop/external/floor"), SurfaceKind.Floor, FakeDesktop.External, 1080, 0, 1920, 1.0);
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => surface with { Scale = scale });
 
         Assert.Equal("Scale", error.ParamName);
     }
@@ -103,6 +133,20 @@ public sealed class MonitorScaleTests
 
     [Theory]
     [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void LocomotionSettings_RejectsFlySpeedRewrittenByWith(double flySpeed)
+    {
+        var settings = LocomotionSettings.Default;
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => settings with { FlySpeed = flySpeed });
+
+        Assert.Equal("FlySpeed", error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
     [InlineData(double.PositiveInfinity)]
     public void LocomotionSettings_RejectsSizeOnScreenInItsOwnDenominator(double sizeOnScreen)
     {
@@ -113,10 +157,38 @@ public sealed class MonitorScaleTests
 
     [Theory]
     [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void LocomotionSettings_RejectsSizeOnScreenRewrittenByWith(double sizeOnScreen)
+    {
+        var settings = LocomotionSettings.Default;
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => settings with { SizeOnScreen = sizeOnScreen });
+
+        Assert.Equal("SizeOnScreen", error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
     [InlineData(double.NaN)]
     public void CursorSettings_RejectsScarySpeedInItsOwnDenominator(double scarySpeed)
     {
         var error = Assert.Throws<ArgumentOutOfRangeException>(() => new CursorSettings(ScarySpeed: scarySpeed));
+
+        Assert.Equal("ScarySpeed", error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void CursorSettings_RejectsScarySpeedRewrittenByWith(double scarySpeed)
+    {
+        var settings = CursorSettings.Default;
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => settings with { ScarySpeed = scarySpeed });
 
         Assert.Equal("ScarySpeed", error.ParamName);
     }
@@ -133,5 +205,21 @@ public sealed class MonitorScaleTests
         var arrived = world.ObserveCursor((100, 1516), (100, 1516), TimeSpan.FromSeconds(1));
 
         Assert.True(arrived);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void ObserveCursor_RejectsScaleItCannotDivideBy(double scale)
+    {
+        // ThrowIfNegativeOrZero пропускал ∞: любое расстояние становилось нулём и курсор
+        // замечался всегда. Масштаб проверяется тем же общим стражем, что и топология (#70).
+        var cursor = new CursorPresence();
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => cursor.Observe((100, 1516), (100, 1516), scale, TimeSpan.Zero));
+
+        Assert.Equal("scale", error.ParamName);
     }
 }

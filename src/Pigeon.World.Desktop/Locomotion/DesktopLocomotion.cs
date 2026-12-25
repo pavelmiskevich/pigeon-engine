@@ -67,20 +67,27 @@ public sealed record LocomotionSettings(
 {
     public static LocomotionSettings Default { get; } = new();
 
+    // Первичный конструктор входит через инициализаторы полей, а with { … } — через сеттеры:
+    // проверка обязана быть на обоих путях (#70).
+    private double _flySpeed = Denominator.Require(FlySpeed, nameof(FlySpeed), "Скорость полёта");
+    private double _sizeOnScreen = Denominator.Require(SizeOnScreen, nameof(SizeOnScreen), "Размер рисунка на экране");
+
     /// <summary>
     /// Скорость полёта. Стоит в знаменателе длительности перелёта: нуль или NaN дали бы
     /// ∞ секунд, то есть <see cref="OverflowException"/> при планировании пути (#70).
     /// </summary>
-    public double FlySpeed { get; init; } =
-        double.IsFinite(FlySpeed) && FlySpeed > 0
-            ? FlySpeed
-            : throw new ArgumentOutOfRangeException(nameof(FlySpeed), FlySpeed, "Скорость полёта должна быть конечной и больше нуля.");
+    public double FlySpeed
+    {
+        get => _flySpeed;
+        init => _flySpeed = Denominator.Require(value, nameof(FlySpeed), "Скорость полёта");
+    }
 
     /// <summary>Размер рисунка на экране. Стоит в знаменателе длины шага и масштаба сцены (#70).</summary>
-    public double SizeOnScreen { get; init; } =
-        double.IsFinite(SizeOnScreen) && SizeOnScreen > 0
-            ? SizeOnScreen
-            : throw new ArgumentOutOfRangeException(nameof(SizeOnScreen), SizeOnScreen, "Размер рисунка на экране должен быть конечным и больше нуля.");
+    public double SizeOnScreen
+    {
+        get => _sizeOnScreen;
+        init => _sizeOnScreen = Denominator.Require(value, nameof(SizeOnScreen), "Размер рисунка на экране");
+    }
 
     public TimeSpan TakeOff { get; init; } = TimeSpan.FromMilliseconds(330);
 

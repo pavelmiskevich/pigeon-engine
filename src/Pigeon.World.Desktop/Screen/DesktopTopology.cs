@@ -35,10 +35,16 @@ public enum ScreenEdge
 /// всех расчётов мира, нуль или NaN дали бы ∞-насесты и срывы перелётов (#70).</param>
 public sealed record MonitorState(MonitorKey Key, PixelRect Bounds, PixelRect WorkArea, double Scale, bool IsPrimary)
 {
-    public double Scale { get; init; } =
-        double.IsFinite(Scale) && Scale > 0
-            ? Scale
-            : throw new ArgumentOutOfRangeException(nameof(Scale), Scale, $"Монитор «{Key}»: масштаб должен быть конечным и больше нуля.");
+    // Первичный конструктор входит через инициализатор поля, а with { Scale = … } — через сеттер:
+    // проверка обязана быть на обоих путях (#70).
+    private double _scale = Denominator.Require(Scale, nameof(Scale), $"Монитор «{Key}»");
+
+    /// <summary>Масштаб: конечный и больше нуля — он в знаменателях всех расчётов мира (#70).</summary>
+    public double Scale
+    {
+        get => _scale;
+        init => _scale = Denominator.Require(value, nameof(Scale), $"Монитор «{Key}»");
+    }
 }
 
 /// <summary>Панель задач (ТЗ §11.5) на мониторе <paramref name="Monitor"/>.</summary>

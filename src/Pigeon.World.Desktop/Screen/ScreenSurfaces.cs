@@ -25,10 +25,16 @@ public enum SurfaceKind
 /// поверхности, и ∞ или NaN сделали бы насест недосягаемым или невидимым (#70).</param>
 public sealed record Surface(PlaceKey Key, SurfaceKind Kind, MonitorKey Monitor, int Y, int Left, int Right, double Scale)
 {
-    public double Scale { get; init; } =
-        double.IsFinite(Scale) && Scale > 0
-            ? Scale
-            : throw new ArgumentOutOfRangeException(nameof(Scale), Scale, $"Поверхность «{Key}»: масштаб должен быть конечным и больше нуля.");
+    // Первичный конструктор входит через инициализатор поля, а with { Scale = … } — через сеттер:
+    // проверка обязана быть на обоих путях (#70).
+    private double _scale = Denominator.Require(Scale, nameof(Scale), $"Поверхность «{Key}»");
+
+    /// <summary>Масштаб монитора: конечный и больше нуля — на него делят длину поверхности (#70).</summary>
+    public double Scale
+    {
+        get => _scale;
+        init => _scale = Denominator.Require(value, nameof(Scale), $"Поверхность «{Key}»");
+    }
 
     public double LogicalLength => (Right - Left) / Scale;
 }
