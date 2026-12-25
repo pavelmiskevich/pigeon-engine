@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Pigeon.Core;
 using Pigeon.World.Desktop.Locomotion;
 using SkiaSharp;
@@ -180,6 +181,44 @@ public sealed class SpriteTests : IDisposable
         Assert.Equal(SpriteLibrary.RequiredClips.Count * SpriteLibrary.Buckets.Count, library.LoadedCount);
     }
 
+    /// <summary>
+    /// Тот же набор, но собранный настоящим запекателем: синтетические листы не доказывают, что
+    /// поставку, которую грузит приложение, движок открывает (#74). Здесь же старый atlas@1x —
+    /// он лежит в том же каталоге и под шаблон клипа не годится.
+    /// </summary>
+    [Fact]
+    public async Task Library_OpenedOnTheBakedCatalog_SuppliesEveryClipOfTheStage()
+    {
+        using var catalog = await BakedCatalog.BakeAsync();
+        using var library = new SpriteLibrary(catalog.Directory);
+
+        var clips = (from gait in Enum.GetValues<Gait>()
+                     from intent in Enum.GetValues<IntentKind>()
+                     select PigeonStage.ClipFor(gait, intent)).Distinct();
+
+        foreach (var clip in clips)
+        {
+            foreach (var bucket in SpriteLibrary.Buckets)
+            {
+                var sheet = library.Get(clip, bucket, TimeSpan.Zero);
+
+                Assert.Equal(clip, sheet.Clip);
+                Assert.Equal(bucket, sheet.Scale);
+                Assert.NotEmpty(sheet.Frames);
+            }
+        }
+
+        // Повтор боевого листа — тот самый repeat из ADR-0023: у idle цикл, у peck один прогон.
+        Assert.True(library.Get("idle", 1, TimeSpan.Zero).Loop);
+        Assert.False(library.Get("peck", 1, TimeSpan.Zero).Loop);
+
+        var atlas = Assert.Throws<InvalidDataException>(
+            () => SpriteSheet.Load(Path.Combine(catalog.Directory, "atlas@1x.json")));
+
+        Assert.Contains("atlas@1x.json", atlas.Message, StringComparison.Ordinal);
+        Assert.Contains("тегов кадров: 9", atlas.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Library_RefusesACatalogWithAMissingSheet()
     {
@@ -210,7 +249,6 @@ public sealed class SpriteTests : IDisposable
     [InlineData("once", false)]
     [InlineData("Loop", true)]
     [InlineData("Once", false)]
-    [InlineData("", true)]
     public void Repeat_IsUnderstoodInBothDialects(string repeat, bool loop)
     {
         var path = _sheets.Write("fly", 1, repeat: repeat);
@@ -236,6 +274,63 @@ public sealed class SpriteTests : IDisposable
         // Лист от Aseprite с непривычным значением не должен молча превращаться в «без повтора»:
         // голубь прокрутил бы анимацию один раз и замер.
         var path = _sheets.Write("fly", 1, repeat: "полёт");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("repeat", error.Message, StringComparison.Ordinal);
+        Assert.Contains("fly@1x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Repeat_BlankValueIsAnErrorNotASilentLoop(string repeat)
+    {
+        // Пустой repeat — не «как договорились цикл»: лист с пустым значением выглядит готовым,
+        // а голубь крутит или замирает по вкусу загрузчика (#74).
+        var path = _sheets.Write("fly", 1, repeat: repeat);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("repeat", error.Message, StringComparison.Ordinal);
+        Assert.Contains("fly@1x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Repeat_WrittenAsACount_IsUnderstood(int repeat, bool loop)
+    {
+        // Лист от другого генератора считает повторы числом: 0 — без конца, 1 — ровно один прогон.
+        var path = _sheets.Write("fly", 1);
+        Rewrite(path, root => Tag(root)["repeat"] = repeat);
+
+        using var sheet = SpriteSheet.Load(path);
+
+        Assert.Equal(loop, sheet.Loop);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(-1)]
+    public void Repeat_CountWeCannotHonorIsAnErrorNotAGuess(int repeat)
+    {
+        // «Повтори ещё N раз» движок листа не умеет: молча выбрать цикл или один прогон — значит
+        // поменять поведение клипа наугад (#74).
+        var path = _sheets.Write("fly", 1);
+        Rewrite(path, root => Tag(root)["repeat"] = repeat);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("repeat", error.Message, StringComparison.Ordinal);
+        Assert.Contains("fly@1x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Repeat_NotAStringIsAnErrorNotACrash()
+    {
+        var path = _sheets.Write("fly", 1);
+        Rewrite(path, root => Tag(root)["repeat"] = true);
 
         var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
 
@@ -300,4 +395,155 @@ public sealed class SpriteTests : IDisposable
 
         Assert.Contains("Кадр 2 из 2", error.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Sheet_SizeWithoutHeightNamesTheFieldAndTheFile()
+    {
+        // Неполный meta.size (лист дорисовали руками) был NullReferenceException из каста —
+        // поиск начинался со стека загрузчика вместо имени файла и поля (#74).
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => Meta(root)["size"]!.AsObject().Remove("h"));
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("meta.size.h", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_SizeThatIsNotANumberNamesTheFieldAndTheFile()
+    {
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => Meta(root)["size"]!["w"] = "широкий");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("meta.size.w", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_SizeThatIsNotAnObjectNamesTheFieldAndTheFile()
+    {
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => Meta(root)["size"] = "целый");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("meta.size", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Sheet_ImageWithoutANameNamesTheFile(string image)
+    {
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => Meta(root)["image"] = image);
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("meta.image", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_WithoutImageKeyNamesTheFile()
+    {
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => Meta(root).Remove("image"));
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("meta.image", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Library_RefusesACatalogWhoseSheetHasAnEmptyImage()
+    {
+        // Пустое meta.image проходило проверку каталога: «картинка рядом с листом есть» — это
+        // сам каталог, он существует. Ломался лист позже, в потоке отрисовки (#74).
+        using var sheets = new TestSheets(full: true);
+        Rewrite(Path.Combine(sheets.Directory, "walk@2x.json"), root => Meta(root)["image"] = "");
+
+        var error = Assert.Throws<InvalidDataException>(() => new SpriteLibrary(sheets.Directory));
+
+        Assert.Contains("walk@2x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Library_RefusesACatalogWhoseImageIsNotAString()
+    {
+        using var sheets = new TestSheets(full: true);
+        Rewrite(Path.Combine(sheets.Directory, "walk@2x.json"), root => Meta(root)["image"] = 7);
+
+        var error = Assert.Throws<InvalidDataException>(() => new SpriteLibrary(sheets.Directory));
+
+        Assert.Contains("walk@2x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_ThatIsAnArrayNotAnObjectNamesTheFile()
+    {
+        using var sheets = new TestSheets();
+        var path = Path.Combine(sheets.Directory, "idle@1x.json");
+        File.WriteAllText(path, "[ 1, 2, 3 ]");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_WithBrokenJsonNamesTheFileWhenLoadedDirectly()
+    {
+        // Каталог битый лист называл, а прямое открытие — нет: наружу летел JsonReaderException,
+        // и по нему было видно только, что JSON не собрался (#74).
+        var path = _sheets.Write("idle", 1);
+        File.WriteAllText(path, "{ это не json");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("JSON", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_FrameWithoutWidthNamesTheFrameAndTheFile()
+    {
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => root["frames"]!.AsArray()[1]!["frame"]!.AsObject().Remove("w"));
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("frame.w", error.Message, StringComparison.Ordinal);
+        Assert.Contains("кадра 2 из 2", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sheet_MetricThatIsNotANumberNamesTheFieldAndTheFile()
+    {
+        var path = _sheets.Write("idle", 1);
+        Rewrite(path, root => Meta(root)["pigeon"]!["stride"] = "четыре");
+
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+
+        Assert.Contains("idle@1x.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("stride", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Правит JSON листа на месте: так тест описывает лист, который выдал другой генератор.</summary>
+    private static void Rewrite(string path, Action<JsonObject> edit)
+    {
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        edit(root);
+        File.WriteAllText(path, root.ToJsonString());
+    }
+
+    private static JsonObject Meta(JsonObject root) => root["meta"]!.AsObject();
+
+    private static JsonObject Tag(JsonObject root) => Meta(root)["frameTags"]!.AsArray()[0]!.AsObject();
 }
