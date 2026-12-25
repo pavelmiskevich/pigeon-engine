@@ -56,7 +56,10 @@ internal static class X11Probe
         var wmName = WindowManagerName(display, root);
         var compositing = XGetSelectionOwner(display, XInternAtom(display, $"_NET_WM_CM_S{screen}", false)) != 0;
         var scale = XftScale(display);
-        var monitors = Monitors(display, root, scale, WorkArea(display, root));
+        var (workArea, workAreaState) = X11WorkArea.ForDesktop(
+            GetAtoms(display, root, "_NET_WORKAREA"), GetAtoms(display, root, "_NET_CURRENT_DESKTOP"));
+        var monitors = Monitors(display, root, scale, workArea);
+        var workAreaNote = X11WorkArea.FormatLimitationNote(workAreaState, monitors.Count);
         var windows = GetAtoms(display, root, "_NET_CLIENT_LIST_STACKING");
         var hasShape = Try(() => XShapeQueryExtension(display, out _, out _));
         var hasRandr = Try(() => XRRQueryExtension(display, out _, out _));
@@ -77,7 +80,9 @@ internal static class X11Probe
                 ? new(Capability.NoFocusNoTaskbar, CapabilityStatus.Available, "_NET_WM_WINDOW_TYPE_UTILITY + _NET_WM_STATE_SKIP_TASKBAR, input hint = false")
                 : new(Capability.NoFocusNoTaskbar, CapabilityStatus.Limited, "EWMH", "оконный менеджер не заявляет SKIP_TASKBAR или UTILITY"),
             monitors.Count > 0
-                ? new(Capability.MonitorEnumeration, CapabilityStatus.Limited, "XRandR (XRRGetMonitors)", "масштаб в X11 глобальный (Xft.dpi), не для каждого монитора")
+                ? new(Capability.MonitorEnumeration, CapabilityStatus.Limited, "XRandR (XRRGetMonitors)",
+                    "масштаб в X11 глобальный (Xft.dpi), не для каждого монитора"
+                    + (workAreaNote is null ? null : $"; {workAreaNote}"))
                 : new(Capability.MonitorEnumeration, CapabilityStatus.Unavailable, "XRandR", "мониторы не найдены"),
             new(Capability.MonitorEvents, hasRandr ? CapabilityStatus.Available : CapabilityStatus.Unavailable, "RRScreenChangeNotify",
                 Verified: false),
@@ -200,12 +205,6 @@ internal static class X11Probe
         return Encoding.UTF8.GetString([.. data.Select(b => (byte)b)]);
     }
 
-    private static PixelRect? WorkArea(IntPtr display, nuint root)
-    {
-        var area = GetAtoms(display, root, "_NET_WORKAREA");
-        return area.Length >= 4 ? new PixelRect((int)area[0], (int)area[1], (int)area[2], (int)area[3]) : null;
-    }
-
     private static double XftScale(IntPtr display)
     {
         var resources = Marshal.PtrToStringUTF8(XResourceManagerString(display)) ?? string.Empty;
@@ -221,7 +220,7 @@ internal static class X11Probe
         return 1.0;
     }
 
-    private static List<MonitorInfo> Monitors(IntPtr display, nuint root, double scale, PixelRect? workArea)
+    private static List<MonitorInfo> Monitors(IntPtr display, nuint root, double scale, PixelRect? desktopArea)
     {
         var monitors = new List<MonitorInfo>();
         IntPtr list;
@@ -250,7 +249,7 @@ internal static class X11Probe
                 var item = list + (i * size);
                 var primary = Marshal.ReadInt32(item, 8) != 0;
                 var bounds = new PixelRect(Marshal.ReadInt32(item, 20), Marshal.ReadInt32(item, 24), Marshal.ReadInt32(item, 28), Marshal.ReadInt32(item, 32));
-                monitors.Add(new MonitorInfo(bounds, primary && workArea is { } area ? area : bounds, scale, primary));
+                monitors.Add(new MonitorInfo(bounds, X11WorkArea.ForMonitor(bounds, desktopArea), scale, primary));
             }
         }
         finally
