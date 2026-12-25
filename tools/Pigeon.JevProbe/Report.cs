@@ -46,7 +46,7 @@ internal static class Report
     private static IReadOnlyList<ProbeRecord> WithUnknownVariantsMarked(IReadOnlyList<ProbeRecord> records)
     {
         var scenarios = ScenarioCatalog.All.ToDictionary(s => s.Key, StringComparer.Ordinal);
-        return [.. records.Select(r => r.IsOk && r.Error is null && r.UnknownVariant(scenarios) is { } unknown
+        return [.. records.Select(r => r.IsOk && r.UnknownVariant(scenarios) is { } unknown
             ? r with { Outcome = Outcomes.Schema, Error = unknown }
             : r)];
     }

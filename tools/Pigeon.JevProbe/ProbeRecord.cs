@@ -33,11 +33,13 @@ internal sealed record ProbeRecord
 
     /// <summary>
     /// Посторонний вариант в уже записанном ответе, описание для ошибки схемы; null, если всё известно.
-    /// Варианты ситуации берутся из сценария <c>архетип/ситуация</c>, а если такого сценария в каталоге
-    /// нет (запись старше каталога), сверять не с чем. Разбор ответа и сводка держат одно правило (#99).
+    /// У строки с ошибкой транспорта варианта нет — сверять не с чем, поэтому проверка только для
+    /// успешных строк. Варианты ситуации берутся из сценария <c>архетип/ситуация</c>, а если такого
+    /// сценария в каталоге нет (запись старше каталога), сверять не с чем. Разбор ответа и сводка
+    /// держат одно правило (#99).
     /// </summary>
     public string? UnknownVariant(IReadOnlyDictionary<string, Scenario> scenarios) =>
-        scenarios.TryGetValue($"{Archetype}/{Situation}", out var scenario)
+        IsOk && scenarios.TryGetValue($"{Archetype}/{Situation}", out var scenario)
             ? ResponseParser.UnknownVariant(Choice, Probabilities, scenario)
             : null;
 }
@@ -128,12 +130,18 @@ internal static class ResponseParser
     /// <summary>
     /// Вариант вне списка вариантов ситуации: выбранный вариант или ключ распределения вероятностей;
     /// null, если все варианты известны. Распределение с посторонним ключом раньше проходило разбор,
-    /// становилось лидером и роняло сводку на вариантах Autonomous (#99).
+    /// становилось лидером и роняло сводку на вариантах Autonomous (#99). Пустой choice — тоже чужой
+    /// вариант: с пустым ключом распределения сводка падала так же.
     /// </summary>
     public static string? UnknownVariant(string? choice, Dictionary<string, double>? probabilities, Scenario scenario)
     {
         var known = new HashSet<string>(scenario.Situation.Options.Select(o => o.Key), StringComparer.Ordinal);
-        if (!string.IsNullOrEmpty(choice) && !known.Contains(choice))
+        if (string.IsNullOrEmpty(choice))
+        {
+            return "Jev вернул пустой choice.";
+        }
+
+        if (!known.Contains(choice))
         {
             return $"Jev выбрал вариант вне списка: {choice}.";
         }

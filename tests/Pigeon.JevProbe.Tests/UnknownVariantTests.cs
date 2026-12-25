@@ -65,6 +65,20 @@ public sealed class UnknownVariantTests
     }
 
     /// <summary>
+    /// Пустой choice проходил разбор, а в сводке становился лидером с пустым именем и валил отчёт
+    /// на чужом ключе распределения (#99).
+    /// </summary>
+    [Fact]
+    public void Parse_EmptyChoice_IsASchemaError()
+    {
+        var body = JevFixtures.WithChoice(JevFixtures.Response(JevFixtures.Model, "quiet_morning"), string.Empty);
+
+        var error = Assert.Throws<FormatException>(() => ResponseParser.Parse(body, QuietMorning));
+
+        Assert.Contains("пустой", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// results.jsonl, записанный версией до проверки ключей: в распределении лидирует посторонний
     /// вариант. Такая запись — ошибка схемы, а сценарий без неё всё равно попадает в отчёт (#99).
     /// </summary>
@@ -87,6 +101,66 @@ public sealed class UnknownVariantTests
     public void Report_AStoredRecordWithAForeignChoice_IsAnErrorToo()
     {
         var broken = RoundTrip(StoredRecord(QuietMorning, Foreign, null));
+        var healthy = RoundTrip(StoredRecord(TiredEvening, TiredEvening.Situation.Options[0].Key, null));
+
+        var summary = Report.Build([broken, healthy]);
+
+        Assert.Contains("## Ошибки", summary, StringComparison.Ordinal);
+        Assert.Contains(Foreign, summary, StringComparison.Ordinal);
+        Assert.Contains("schema: 1", summary, StringComparison.Ordinal);
+        Assert.Contains($"| `{JevFixtures.Model}` | plain |", summary, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Запись ok с пустым choice: до фикса она проходила пометку и валила сводку чужим ключом;
+    /// теперь — ошибка схемы, остальное в отчёте как обычно (#99).
+    /// </summary>
+    [Fact]
+    public void Report_AStoredRecordWithAnEmptyChoice_IsAnErrorToo()
+    {
+        var broken = RoundTrip(StoredRecord(QuietMorning, string.Empty, null));
+        var healthy = RoundTrip(StoredRecord(TiredEvening, TiredEvening.Situation.Options[0].Key, null));
+
+        var summary = Report.Build([broken, healthy]);
+
+        Assert.Contains("## Ошибки", summary, StringComparison.Ordinal);
+        Assert.Contains("Jev вернул пустой choice", summary, StringComparison.Ordinal);
+        Assert.Contains("schema: 1", summary, StringComparison.Ordinal);
+        Assert.Contains($"| `{JevFixtures.Model}` | plain |", summary, StringComparison.Ordinal);
+    }
+
+    /// <summary>Так же ведёт себя запись ok без choice вовсе — строка results.jsonl это поле не сохранила.</summary>
+    [Fact]
+    public void Report_AStoredRecordWithoutAChoice_IsAnErrorToo()
+    {
+        var broken = RoundTrip(StoredRecord(QuietMorning, null!, null));
+        var healthy = RoundTrip(StoredRecord(TiredEvening, TiredEvening.Situation.Options[0].Key, null));
+
+        var summary = Report.Build([broken, healthy]);
+
+        Assert.Contains("## Ошибки", summary, StringComparison.Ordinal);
+        Assert.Contains("Jev вернул пустой choice", summary, StringComparison.Ordinal);
+        Assert.Contains("schema: 1", summary, StringComparison.Ordinal);
+    }
+
+    /// <summary>У строки с ошибкой транспорта варианта нет: сверять не с чем, отметки она не получает.</summary>
+    [Fact]
+    public void ProbeRecord_AnErrorResponse_HasNoVariantToMark()
+    {
+        var scenarios = ScenarioCatalog.All.ToDictionary(s => s.Key, StringComparer.Ordinal);
+        var failed = StoredRecord(QuietMorning, null!, null) with { Outcome = Outcomes.Timeout };
+
+        Assert.Null(failed.UnknownVariant(scenarios));
+    }
+
+    /// <summary>
+    /// Строка ok с уже проставленной ошибкой проверяется на чужие варианты наравне с остальными:
+    /// лишний фильтр по <c>Error</c> пропускал её к сводке и ронял её (#99).
+    /// </summary>
+    [Fact]
+    public void Report_AStoredOkRecordWithErrorAndAForeignChoice_IsAnErrorToo()
+    {
+        var broken = RoundTrip(StoredRecord(QuietMorning, Foreign, null) with { Error = "сбой записи" });
         var healthy = RoundTrip(StoredRecord(TiredEvening, TiredEvening.Situation.Options[0].Key, null));
 
         var summary = Report.Build([broken, healthy]);
