@@ -21,8 +21,21 @@ public enum SurfaceKind
 /// <param name="Y">Линия, на которой стоят лапы.</param>
 /// <param name="Left">Левый край, включительно.</param>
 /// <param name="Right">Правый край, не включительно.</param>
+/// <param name="Scale">Масштаб монитора; конечный и больше нуля — на него делят длину
+/// поверхности, и ∞ или NaN сделали бы насест недосягаемым или невидимым (#70).</param>
 public sealed record Surface(PlaceKey Key, SurfaceKind Kind, MonitorKey Monitor, int Y, int Left, int Right, double Scale)
 {
+    // Первичный конструктор входит через инициализатор поля, а with { Scale = … } — через сеттер:
+    // проверка обязана быть на обоих путях (#70).
+    private double _scale = Denominator.Require(Scale, nameof(Scale), $"Поверхность «{Key}»");
+
+    /// <summary>Масштаб монитора: конечный и больше нуля — на него делят длину поверхности (#70).</summary>
+    public double Scale
+    {
+        get => _scale;
+        init => _scale = Denominator.Require(value, nameof(Scale), $"Поверхность «{Key}»");
+    }
+
     public double LogicalLength => (Right - Left) / Scale;
 }
 

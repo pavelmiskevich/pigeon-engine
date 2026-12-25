@@ -11,6 +11,20 @@ public sealed record CursorSettings(double NoticeRadius = 220, double LeaveRadiu
 {
     public static CursorSettings Default { get; } = new();
 
+    // Первичный конструктор входит через инициализатор поля, а with { ScarySpeed = … } — через
+    // сеттер: проверка обязана быть на обоих путях (#70).
+    private double _scarySpeed = Denominator.Require(ScarySpeed, nameof(ScarySpeed), "Пугающая скорость курсора");
+
+    /// <summary>
+    /// Скорость курсора, пугающая сильнее всего. Стоит в знаменателе оценки риска: нуль или NaN
+    /// сделали бы риск бесконечным или молча обнулили бы реакцию (#70).
+    /// </summary>
+    public double ScarySpeed
+    {
+        get => _scarySpeed;
+        init => _scarySpeed = Denominator.Require(value, nameof(ScarySpeed), "Пугающая скорость курсора");
+    }
+
     /// <summary>Сколько ушедший курсор ещё интересен: голубь не бросает реакцию, если курсор отошёл на миг.</summary>
     public TimeSpan Linger { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -76,7 +90,9 @@ public sealed class CursorPresence(CursorSettings? settings = null)
     /// <param name="scale">Масштаб монитора под голубем: расстояния считаются в логических пикселях.</param>
     public bool Observe((double X, double Y)? cursor, (double X, double Y)? pigeon, double scale, TimeSpan now)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scale);
+        // Та же проверка, что у топологии: ThrowIfNegativeOrZero пропускал ∞, а деление на ∞
+        // молча превращало любое расстояние в нуль — курсор замечался всегда (#70).
+        scale = Denominator.Require(scale, nameof(scale), "Масштаб монитора под голубем");
 
         if (cursor is not { } point)
         {
