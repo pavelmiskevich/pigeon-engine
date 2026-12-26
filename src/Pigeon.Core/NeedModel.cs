@@ -8,8 +8,11 @@ namespace Pigeon.Core;
 /// Значения по умолчанию подобраны под Desktop: активный голубь устаёт до <c>urgent</c> примерно
 /// за 28 минут и отдыхает несколько минут, скука доходит до <c>urgent</c> за 14 минут, а
 /// потребность во внимании — за 42 минуты без взаимодействия. Средний трейт (50) скорость не
-/// меняет, крайние значения меняют её в полтора раза в ту или другую сторону, а скуку — в 1,8
-/// раза (#93).
+/// меняет, крайние значения меняют её в полтора раза в ту или другую сторону; скука зависит от
+/// любопытства асимметрично: выше среднего черта любопытство растит рост до ×5,6 (снятие
+/// отставая — до ×4,7), ниже — как раньше, ×0,4..×1,6 и ×0,7..×1,3. Ускоренный рост — то, с чего
+/// любопытный улетает на новую территорию через несколько минут после старта, а снятие успевает
+/// за ростом и скука не упирается в потолок (#93).
 /// </remarks>
 public sealed record NeedModel
 {
@@ -57,7 +60,7 @@ public sealed record NeedModel
 
         return needs
             .Change(NeedKind.Fatigue, Delta(effects.Fatigue, FatigueGrowthPerSecond * FatigueFactor(personality), FatigueRecoveryPerSecond) * seconds)
-            .Change(NeedKind.Boredom, Delta(effects.Boredom, BoredomGrowthPerSecond * BoredomFactor(personality), BoredomGrowthPerSecond) * seconds)
+            .Change(NeedKind.Boredom, Delta(effects.Boredom, BoredomGrowthPerSecond * BoredomFactor(personality), BoredomGrowthPerSecond * BoredomReliefFactor(personality)) * seconds)
             .Change(NeedKind.Attention, Delta(effects.Attention, AttentionGrowthPerSecond * AttentionFactor(personality), AttentionGrowthPerSecond) * seconds);
     }
 
@@ -93,7 +96,15 @@ public sealed record NeedModel
 
     private static double FatigueFactor(Personality p) => 1.0 - 0.5 * Personality.Centered(p.Energy);
 
-    private static double BoredomFactor(Personality p) => 1.0 + 0.8 * Personality.Centered(p.Curiosity);
+    private static double BoredomFactor(Personality p) =>
+        1.0 + 0.6 * Personality.Centered(p.Curiosity) + 4.0 * Math.Max(0.0, Personality.Centered(p.Curiosity));
+
+    /// <summary>
+    /// Скуку любопытный снимает быстрее, но отстаёт от его роста (×4,7 против ×5,6): иначе
+    /// снятие не уравновешивает рост и скука любопытного стоит у потолка (#93, ревью).
+    /// </summary>
+    private static double BoredomReliefFactor(Personality p) =>
+        1.0 + 0.3 * Personality.Centered(p.Curiosity) + 3.4 * Math.Max(0.0, Personality.Centered(p.Curiosity));
 
     private static double AttentionFactor(Personality p) =>
         (1.0 + 0.5 * Personality.Centered(p.Sociability)) * (1.0 - 0.5 * Personality.Centered(p.Independence));

@@ -3,8 +3,9 @@ namespace Pigeon.Core;
 /// <summary>
 /// Как текущее занятие меняет потребности (ТЗ §6.1). Положительный множитель — рост со
 /// скоростью <see cref="NeedModel"/>, умноженной на него и на влияние трейтов; отрицательный —
-/// снижение: усталость в единицах <see cref="NeedModel.FatigueRecoveryPerSecond"/>, скука и
-/// внимание — в единицах их скорости роста. Ноль — потребность не меняется.
+/// снижение: усталость в единицах <see cref="NeedModel.FatigueRecoveryPerSecond"/>, скука — в
+/// единицах скорости её роста с поправкой на любопытство, внимание — в единицах скорости роста.
+/// Ноль — потребность не меняется.
 /// </summary>
 /// <remarks>Полёт дороже ходьбы: у намерений с перелётом множитель усталости больше.</remarks>
 public readonly record struct NeedEffects(double Fatigue, double Boredom, double Attention)

@@ -52,6 +52,19 @@ public sealed class NeedModelTests
     }
 
     [Fact]
+    public void Curiosity_ScalesBoredomRelief_AsWell_Gentlier()
+    {
+        // Снижение скуки тоже зависит от любопытства, но мягче роста (#93, ревью): иначе у
+        // любопытного рост 5,6× не уравновешивается снятием и скука стоит у предела.
+        var effect = new NeedEffects(0.0, -1.0, 0.0);
+        var full = new Needs(0.0, 1.0, 0.0);
+        var bored = Run(full, Average with { Curiosity = 100 }, effect, TimeSpan.FromMinutes(3));
+        var average = Run(full, Average, effect, TimeSpan.FromMinutes(3));
+
+        Assert.Equal(4.7, (full.Boredom - bored.Boredom) / (full.Boredom - average.Boredom), 1e-6);
+    }
+
+    [Fact]
     public void Traits_ChangeHowFastNeedsGrow()
     {
         var minute = TimeSpan.FromMinutes(1);
@@ -63,7 +76,7 @@ public sealed class NeedModelTests
         var average = Run(Needs.None, Average, NeedEffects.Active, minute);
 
         Assert.Equal(3.0, sluggish.Fatigue / energetic.Fatigue, 1e-6);
-        Assert.Equal(1.8, curious.Boredom / average.Boredom, 1e-6);
+        Assert.Equal(5.6, curious.Boredom / average.Boredom, 1e-6);
         Assert.Equal(1.5, social.Attention / average.Attention, 1e-6);
         Assert.Equal(0.5, independent.Attention / average.Attention, 1e-6);
     }

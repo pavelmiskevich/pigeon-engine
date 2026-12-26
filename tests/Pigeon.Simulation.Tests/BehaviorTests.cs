@@ -19,7 +19,9 @@ public sealed class BehaviorTests
         var curious = Shares(Personality.Average with { Curiosity = 90 });
         var incurious = Shares(Personality.Average with { Curiosity = 10 });
 
-        Assert.True(curious[IntentKind.Explore] > 0.15, Describe(curious));
+        // #93: основную работу перелётов теперь делает relocate, но explore у любопытного
+        // остаётся заметной долей и у нелюбопытного сходит почти на нет.
+        Assert.True(curious[IntentKind.Explore] > 0.05, Describe(curious));
         Assert.True(curious[IntentKind.Explore] > 5 * incurious[IntentKind.Explore], Describe(incurious));
     }
 
