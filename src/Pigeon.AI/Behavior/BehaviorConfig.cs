@@ -82,7 +82,8 @@ public sealed record IntentDefinition(
 /// <param name="Delta">Насколько вариант может отставать от лучшего, чтобы попасть в круг выбора: 0.4 — на 40 %.</param>
 /// <param name="KeepDelta">Насколько текущее намерение может отставать от лучшего, чтобы голубь при
 /// плановом пересмотре и прерывании остался при нём; не больше <paramref name="Delta"/>.</param>
-/// <param name="Sharpness">Острота розыгрыша: вес варианта — оценка в этой степени; 1 — пропорционально оценке.</param>
+/// <param name="Sharpness">Острота розыгрыша: вес варианта — отношение его оценки к лучшей в этой
+/// степени; 1 — пропорционально оценке. Допустимо 1..20.</param>
 /// <param name="Momentum">Надбавка к оценке текущего намерения, пока оно не завершилось.</param>
 /// <param name="TravelCostScale">Время пути, которое считается «далеко» (вход 1).</param>
 public sealed record BehaviorConfig(
@@ -133,9 +134,9 @@ public sealed record BehaviorConfig(
             problems.Add($"keepDelta = {KeepDelta}, нужно 0 ≤ keepDelta ≤ delta");
         }
 
-        if (Sharpness < 1)
+        if (Sharpness is < 1 or > 20)
         {
-            problems.Add($"sharpness = {Sharpness}, нужно не меньше 1");
+            problems.Add($"sharpness = {Sharpness}, нужно 1..20");
         }
 
         if (Momentum is < 0.0 or > 2.0 || double.IsNaN(Momentum))
