@@ -48,6 +48,11 @@ public sealed class CharacterRhythmTests(RhythmFixture fixture) : IClassFixture<
         var timid = MedianBoredom(Character.Timid);
 
         Assert.All(Of(Character.Average), r => Assert.True(r.MeanBoredom < 0.75, $"{r.Seed}: {r.MeanBoredom:F3}"));
+        // Скука любопытного заметно ниже предела на всех сидах, калибровочных и независимых
+        // (ревью #93, решение владельца 2026-12-26): снятие (×4,7) обязано успевать за ростом (×5,6),
+        // иначе скука стоит прижатой к 0,95.
+        Assert.All(fixture.Runs.Where(r => r.Character == Character.Curious),
+            r => Assert.True(r.MeanBoredom < 0.85, $"сид {r.Seed}: {r.MeanBoredom:F3}"));
         Assert.True(curious > average + 0.2, $"любопытный {curious:F3}, средний {average:F3}");
         Assert.True(timid < average, $"робкий {timid:F3}, средний {average:F3}");
     }
@@ -58,6 +63,34 @@ public sealed class CharacterRhythmTests(RhythmFixture fixture) : IClassFixture<
         var timid = Of(Character.Timid);
 
         Assert.True(timid.Count(r => r.HasFavorite) >= 7, $"с любимым: {timid.Count(r => r.HasFavorite)} из {timid.Count}");
+    }
+
+    [Fact]
+    public void TheCurious_DoesNotSettleOnAMonitor()
+    {
+        // Спека #93: робот-домосед обживается, любопытного скука гоняет по обоим мониторам,
+        // и ни один не становится любимым. Снята была зря — возвращена с перенастройкой
+        // баланса (ревью; решение владельца 2026-12-26).
+        Assert.DoesNotContain(fixture.Runs, r => r.Character == Character.Curious && r.HasFavorite);
+    }
+
+    [Fact]
+    public void Rhythm_HoldsOnIndependentSeeds()
+    {
+        // Числа behavior.json подобраны на RhythmFixture.Seeds; эти сиды — защита от подгонки
+        // (#93, ревью; ADR-0016). Те же свойства ритма, но без поправки на калибровку.
+        var independent = RhythmFixture.IndependentSeeds;
+
+        Assert.InRange(MedianFlights(Character.Average, independent), 20, 30);
+        Assert.InRange(MedianFlights(Character.Curious, independent), 40, 60);
+        Assert.InRange(MedianFlights(Character.Timid, independent), 2, 6);
+        Assert.All(independent, s => Assert.True(
+            fixture.Get(Character.Average, s).Flights < fixture.Get(Character.Curious, s).Flights,
+            $"сид {s}: средний летает не реже любопытного"));
+        Assert.True(MedianBoredom(Character.Curious, independent) > MedianBoredom(Character.Average, independent) + 0.2);
+        Assert.True(MedianBoredom(Character.Timid, independent) < MedianBoredom(Character.Average, independent));
+        Assert.All(Of(Character.Average, independent), r => Assert.True(r.MeanBoredom < 0.75, $"сид {r.Seed}: {r.MeanBoredom:F3}"));
+        Assert.True(Of(Character.Timid, independent).Count(r => r.HasFavorite) >= 3, "робкий без любимого монитора");
     }
 
     [Fact]
@@ -81,11 +114,12 @@ public sealed class CharacterRhythmTests(RhythmFixture fixture) : IClassFixture<
         });
     }
 
-    private List<RhythmRun> Of(Character character) => [.. fixture.Runs.Where(r => r.Character == character)];
+    private List<RhythmRun> Of(Character character, ulong[]? seeds = null) =>
+        [.. fixture.Runs.Where(r => r.Character == character && (seeds ?? RhythmFixture.Seeds).Contains(r.Seed))];
 
-    private double MedianFlights(Character character) => Median(Of(character).Select(r => (double)r.Flights));
+    private double MedianFlights(Character character, ulong[]? seeds = null) => Median(Of(character, seeds).Select(r => (double)r.Flights));
 
-    private double MedianBoredom(Character character) => Median(Of(character).Select(r => r.MeanBoredom));
+    private double MedianBoredom(Character character, ulong[]? seeds = null) => Median(Of(character, seeds).Select(r => r.MeanBoredom));
 
     private static double Median(IEnumerable<double> values)
     {

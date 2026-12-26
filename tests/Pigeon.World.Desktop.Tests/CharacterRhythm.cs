@@ -142,16 +142,25 @@ internal static class CharacterRhythm
 }
 
 /// <summary>
-/// 24 суточных прогона (три характера × восемь сидов) — один раз на класс тестов. Если задана
-/// переменная окружения <c>PIGEON_RHYTHM_REPORT</c>, таблица пишется в этот файл.
+/// 36 суточных прогонов (три характера × восемь калибровочных и четыре независимых сида) — один
+/// раз на класс тестов. Если задана переменная окружения <c>PIGEON_RHYTHM_REPORT</c>, таблица
+/// пишется в этот файл.
 /// </summary>
 public sealed class RhythmFixture
 {
+    /// <summary>Сида, на которых подбирались числа <c>behavior.json</c>.</summary>
     public static readonly ulong[] Seeds = [21, 5, 1, 2, 3, 7, 11, 42];
+
+    /// <summary>
+    /// Независимые сиды (#93, ревью; ADR-0016): числа на них не подбирались, они проверяют,
+    /// что ритм — склонность, а не подгонка под восемь известных прогонов.
+    /// </summary>
+    public static readonly ulong[] IndependentSeeds = [13, 17, 29, 41];
 
     public RhythmFixture()
     {
-        var cases = (from c in Enum.GetValues<Character>() from s in Seeds select (c, s)).ToList();
+        ulong[] seeds = [.. Seeds, .. IndependentSeeds];
+        var cases = (from c in Enum.GetValues<Character>() from s in seeds select (c, s)).ToList();
         var runs = new RhythmRun[cases.Count];
         Parallel.For(0, cases.Count, i => runs[i] = CharacterRhythm.Measure(cases[i].c, cases[i].s, 24 * TwoMonitorHost.TicksPerHour));
         Runs = runs;
