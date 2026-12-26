@@ -207,6 +207,34 @@ public sealed class DesktopLocomotion
         Fall(landing, now, fromTop: false);
     }
 
+    /// <summary>
+    /// Тишина (#31, ТЗ §11.7): маршрут отменён, голубь без ложного отчёта об исполнении сразу
+    /// встаёт на поверхность под собой — на том же месте и проснётся. Несённого голубя тишина
+    /// отпускает, летящего — приземляет посреди перелёта. Событий нет: намерение в тишине
+    /// симуляция выберет сама.
+    /// </summary>
+    public void StopForQuiet(TimeSpan now)
+    {
+        Abort();
+        _requested = null;
+        if (Body.Gait == Gait.Hidden)
+        {
+            _surface = null;
+            return;
+        }
+
+        var monitor = _world.MonitorAt(Body.X, Body.Y - 1)?.Key ?? Body.Monitor ?? _world.PigeonMonitor;
+        var landing = _world.SurfaceBelow(Body.X, Body.Y) ?? (monitor is { } key ? _world.HomeSurface(key) : null);
+        if (landing is null)
+        {
+            Body = Body with { Gait = Gait.Hidden };
+            _surface = null;
+            return;
+        }
+
+        Place(landing, now);
+    }
+
     /// <summary>Тычок (ТЗ §11.8): стоящий или идущий голубь вздрагивает — подскакивает — и продолжает.</summary>
     public void Flinch()
     {
@@ -283,8 +311,10 @@ public sealed class DesktopLocomotion
     /// <summary>
     /// Экран изменился (<see cref="DesktopWorld.Refresh"/>): голубь, у которого пропал монитор,
     /// падает на новый; поверхность, которая сдвинулась, уносит голубя с собой; исчезнувшая — роняет.
+    /// В тишине (<paramref name="quiet"/>, #31) голубя не роняют — его ставят на поверхность сразу,
+    /// падения скрытому голубю ни к чему.
     /// </summary>
-    public IReadOnlyList<LocomotionEvent> OnWorldChanged(IReadOnlyList<DesktopWorldEvent> changes, TimeSpan now)
+    public IReadOnlyList<LocomotionEvent> OnWorldChanged(IReadOnlyList<DesktopWorldEvent> changes, TimeSpan now, bool quiet = false)
     {
         ArgumentNullException.ThrowIfNull(changes);
 
@@ -294,7 +324,14 @@ public sealed class DesktopLocomotion
             Abort();
             if (displaced.To is { } to && _world.HomeSurface(to) is { } home)
             {
-                Fall(home, now, fromTop: true);
+                if (quiet)
+                {
+                    Place(home, now);
+                }
+                else
+                {
+                    Fall(home, now, fromTop: true);
+                }
             }
             else
             {
@@ -321,7 +358,14 @@ public sealed class DesktopLocomotion
         events.Add(new FootingGone(DisplacementReason.PlaceGone));
         if ((_world.SurfaceBelow(Body.X, Body.Y) ?? (Body.Monitor is { } monitor ? _world.HomeSurface(monitor) : null)) is { } below)
         {
-            Fall(below, now, fromTop: false);
+            if (quiet)
+            {
+                Place(below, now);
+            }
+            else
+            {
+                Fall(below, now, fromTop: false);
+            }
         }
         else
         {
@@ -599,6 +643,29 @@ public sealed class DesktopLocomotion
         if (!Body.IsAirborne && Body.Gait != Gait.Hidden)
         {
             Body = Body with { Gait = Gait.Stand };
+        }
+    }
+
+    /// <summary>
+    /// Ставит голубя на <paramref name="landing"/> сразу, без падения и отчёта (#31): так его
+    /// укладывает тишина. Мир узнаёт о новом мониторе голубя, если голубь улетел с прежнего.
+    /// </summary>
+    private void Place(Surface landing, TimeSpan now)
+    {
+        var margin = Margin(landing);
+        Body = Body with
+        {
+            X = Math.Clamp(Body.X, landing.Left + margin, landing.Right - margin),
+            Y = landing.Y,
+            GroundY = landing.Y,
+            Monitor = landing.Monitor,
+            Gait = Gait.Stand,
+            GaitStarted = now,
+        };
+        _surface = landing.Key;
+        if (landing.Monitor != _world.PigeonMonitor)
+        {
+            _world.MovePigeonTo(landing.Monitor);
         }
     }
 

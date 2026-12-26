@@ -198,6 +198,62 @@ public sealed class LocomotionTests
         Assert.Equal(1480, locomotion.Body.Y);
     }
 
+    [Fact]
+    public void QuietInTheAir_LandsOnTheSpotAndReportsNothing()
+    {
+        var (world, locomotion, _) = Create(FakeDesktop.TwoMonitors());
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 3);
+        run.For(TimeSpan.FromSeconds(1));
+        Assert.True(locomotion.Body.IsAirborne);
+        var x = locomotion.Body.X;
+
+        locomotion.StopForQuiet(run.Now);
+        run.For(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+        Assert.Equal(x, locomotion.Body.X, 1e-9);
+        Assert.False(locomotion.Body.IsAirborne);
+        Assert.DoesNotContain(run.Events, e => e is ActionReported);
+        Assert.Equal(locomotion.Body.Monitor, world.PigeonMonitor);
+    }
+
+    [Fact]
+    public void QuietWhileCarried_SetsThePigeonDown()
+    {
+        var (world, locomotion, _) = Create(FakeDesktop.LaptopOnly());
+        var run = new Run(locomotion);
+        run.For(Frame);
+        var body = locomotion.Body;
+        locomotion.PickUp(body.X, body.Y - 10, run.Now);
+        locomotion.Carry(body.X + 200, body.Y - 100);
+        Assert.True(locomotion.IsHeld);
+
+        locomotion.StopForQuiet(run.Now);
+
+        Assert.False(locomotion.IsHeld);
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+        Assert.Equal(body.X + 200, locomotion.Body.X, 1e-9);
+        Assert.Equal(1516, locomotion.Body.Y);
+        Assert.Equal(FakeDesktop.Laptop, world.PigeonMonitor);
+    }
+
+    [Fact]
+    public void VanishedTaskbarInQuiet_SetsThePigeonDownWithoutFalling()
+    {
+        var (world, locomotion, desktop) = Create(FakeDesktop.LaptopOnly());
+        var run = new Run(locomotion);
+        run.For(Frame);
+
+        desktop.Topology = new DesktopTopology([FakeDesktop.LaptopScreen() with { WorkArea = new(0, 0, 2560, 1600) }], [], TaskbarsKnown: false);
+        var events = locomotion.OnWorldChanged(world.Refresh(), run.Now, quiet: true);
+        run.For(TimeSpan.FromSeconds(2));
+
+        Assert.Equal([new FootingGone(DisplacementReason.PlaceGone)], events);
+        Assert.Equal((Gait.Stand, 1600.0), (locomotion.Body.Gait, locomotion.Body.Y));
+        Assert.DoesNotContain(run.Gaits, g => g == Gait.Fly);
+    }
+
     private static AffordanceId Territory(DesktopWorld world) =>
         world.Current().Single(a => a.Kind == AffordanceKind.TerritoryZone).Id;
 

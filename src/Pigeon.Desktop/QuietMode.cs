@@ -43,18 +43,24 @@ internal sealed class QuietMode
     }
 
     /// <summary>
-    /// Сколько осталось до ближайших 06:00 по местному времени — «Тихо до утра». Ровно в 06:00 —
-    /// до следующего утра.
+    /// Сколько реально длится до ближайших 06:00 по местному времени — «Тихо до утра». Ровно в
+    /// 06:00 — до следующего утра. Пауза считается монотонным таймером, поэтому в ночь перевода
+    /// часов разность местных времён врёт — считаем интервал через UTC (#92, ревью).
     /// </summary>
-    public static TimeSpan UntilMorning(DateTime localNow)
+    public static TimeSpan UntilMorning(DateTime localNow) => UntilMorning(localNow, TimeZoneInfo.Local);
+
+    /// <summary>То же для конкретного часового пояса — в тестах, далёких от часового пояса машины.</summary>
+    public static TimeSpan UntilMorning(DateTime localNow, TimeZoneInfo zone)
     {
+        ArgumentNullException.ThrowIfNull(zone);
+
         var morning = localNow.Date.AddHours(MorningHour);
         if (morning <= localNow)
         {
             morning = morning.AddDays(1);
         }
 
-        return morning - localNow;
+        return TimeZoneInfo.ConvertTimeToUtc(morning, zone) - TimeZoneInfo.ConvertTimeToUtc(localNow, zone);
     }
 
     private bool Settle(TimeSpan now)

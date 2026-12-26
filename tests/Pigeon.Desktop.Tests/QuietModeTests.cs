@@ -63,6 +63,19 @@ public sealed class QuietModeTests
     }
 
     [Theory]
+    // Ночь 8 марта 2026: в Нью-Йорке часы прыгают с 02:00 на 03:00 — до 06:00 четыре реальных часа.
+    [InlineData(2026, 3, 8, 1, 0, 4 * 60)]
+    // Ночь 1 ноября 2026: часы переводят с 02:00 на 01:00 — до 06:00 шесть с половиной часов.
+    [InlineData(2026, 11, 1, 0, 30, (6 * 60) + 30)]
+    public void UntilMorning_CountsRealTimeAcrossDaylightSaving(int year, int month, int day, int hour, int minute, int minutes)
+    {
+        var newYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var now = new DateTime(year, month, day, hour, minute, 0);
+
+        Assert.Equal(TimeSpan.FromMinutes(minutes), QuietMode.UntilMorning(now, newYork));
+    }
+
+    [Theory]
     [InlineData(1, false)] // QUNS_NOT_PRESENT: экран заблокирован или заставка
     [InlineData(2, true)] // QUNS_BUSY: полноэкранное приложение
     [InlineData(3, true)] // QUNS_RUNNING_D3D_FULL_SCREEN
