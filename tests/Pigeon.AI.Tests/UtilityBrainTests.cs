@@ -63,6 +63,26 @@ public sealed class UtilityBrainTests
     }
 
     [Fact]
+    public void Quiet_CompletedRestOnCooldown_IsNotHeldAsCurrent()
+    {
+        var cooldowns = new IntentCooldowns();
+        cooldowns.Start(IntentKind.Rest, 300);
+        cooldowns.Start(IntentKind.Sleep, 300);
+        cooldowns.Start(IntentKind.Groom, 300);
+        var resting = Pigeon();
+        resting.StartIntent(IntentKind.Rest, null, null, 100, 200);
+
+        // Завершённый при пустом пуле отдых обязан получить новый срок, а не держаться как
+        // текущий: иначе «Completed» повторялся бы каждый тик (#92, ревью).
+        var completed = Brain.Decide(resting, [], cooldowns, 200, 0, DecisionTrigger.Completed, new Pcg32(1, 1), quiet: true);
+        var periodic = Brain.Decide(resting, [], cooldowns, 150, 0, DecisionTrigger.Periodic, new Pcg32(1, 1), quiet: true);
+
+        Assert.Equal(IntentKind.Rest, completed.Choice.Intent);
+        Assert.False(completed.KeptCurrent);
+        Assert.True(periodic.KeptCurrent);
+    }
+
+    [Fact]
     public void CoolingDownIntent_IsNotACandidate()
     {
         var cooldowns = new IntentCooldowns();

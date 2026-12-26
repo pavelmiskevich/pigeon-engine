@@ -102,6 +102,50 @@ public sealed class QuietTests
         Assert.False(fromMiddle.IsQuiet);
     }
 
+    [Fact]
+    public void Quiet_CompletedRestOnCooldown_GetsANewDeadline()
+    {
+        var simulation = Lively();
+        simulation.Submit(new QuietChanged(true));
+
+        // Регрессия #92 (ревью): примерно с тика 1940 все тихие намерения уходят на кулдаун
+        // по очереди, и завершённый Rest при пустом пуле держался как текущий — «Completed»
+        // повторялся каждый тик. У живого намерения срок всегда в будущем.
+        for (var tick = 1; tick <= 2_600; tick++)
+        {
+            simulation.RunTicks(1);
+            Assert.Contains(simulation.Pigeon.Intent, QuietIntents);
+            Assert.True(simulation.Pigeon.IntentEndsTick > simulation.Tick,
+                $"тик {simulation.Tick}: завершившийся Rest не получил новый срок");
+        }
+    }
+
+    [Fact]
+    public void QuietChanged_AwaitingItsTick_IsVisibleInSnapshot()
+    {
+        var live = Lively();
+        live.RunTicks(600);
+        live.Submit(new QuietChanged(true)); // не дошло до ближайшего тика — снимок сохранён между
+        var fallingAsleep = PigeonSimulation.Restore(live.CreateSnapshot());
+        Assert.False(fallingAsleep.IsQuiet);
+        Assert.True(fallingAsleep.IsQuietPlanned);
+
+        // Хост на старте видит расхождение и правит его: на следующем тике голубь не тихует.
+        fallingAsleep.Submit(new QuietChanged(false));
+        fallingAsleep.RunTicks(1);
+        Assert.False(fallingAsleep.IsQuiet);
+        Assert.False(fallingAsleep.IsQuietPlanned);
+
+        // И обратно: применённая тишина с отложенной отменой.
+        var waking = Lively();
+        waking.Submit(new QuietChanged(true));
+        waking.RunTicks(600);
+        waking.Submit(new QuietChanged(false));
+        var restored = PigeonSimulation.Restore(waking.CreateSnapshot());
+        Assert.True(restored.IsQuiet);
+        Assert.False(restored.IsQuietPlanned);
+    }
+
     private static readonly Personality Curious = Personality.Average with { Curiosity = 90, Energy = 90 };
 
     /// <summary>Любопытный и бодрый голубь, которому есть куда пойти и полететь.</summary>

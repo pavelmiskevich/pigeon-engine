@@ -163,6 +163,29 @@ public sealed class PigeonSimulation
     /// <summary>Идёт режим тишины (#31): голубь выбирает только тихие намерения.</summary>
     public bool IsQuiet => _quiet;
 
+    /// <summary>
+    /// Тишина с учётом ещё не донесённых до тика входов журнала (#31): последний
+    /// <see cref="QuietChanged"/> среди ожидающих записей, а если их нет — <see cref="IsQuiet"/>.
+    /// Снимок, сохранённый между подачей <see cref="QuietChanged"/> и ближайшим тиком, донёс бы
+    /// свою тишину на следующем тике — хост сверяется с этим состоянием на старте.
+    /// </summary>
+    public bool IsQuietPlanned
+    {
+        get
+        {
+            var quiet = _quiet;
+            foreach (var entry in _pending)
+            {
+                if (entry.Event is QuietChanged change)
+                {
+                    quiet = change.Quiet;
+                }
+            }
+
+            return quiet;
+        }
+    }
+
     /// <summary>Что мир предлагал при последнем опросе, по возрастанию идентификатора.</summary>
     public IReadOnlyList<Affordance> Affordances => _affordances;
 

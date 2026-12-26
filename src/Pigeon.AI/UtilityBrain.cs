@@ -155,9 +155,12 @@ public sealed class UtilityBrain
 
         if (pool.Count == 0)
         {
-            // Выбирать не из чего: голубь просто гуляет, а в тишине — сидит (#31).
+            // Выбирать не из чего: голубь просто гуляет, а в тишине — сидит (#31). Держать можно
+            // только идущее намерение (срок ещё не истёк): завершённое обязано получить новый срок,
+            // иначе «Completed» повторялся бы каждый тик (#92, ревью).
             var idle = new ScoredOption(quiet ? IntentKind.Rest : IntentKind.Wander, null, 0.0, []);
-            return new Decision(idle, KeptCurrent: pigeon.Intent == idle.Intent && pigeon.IntentTarget is null, trigger, []);
+            var holding = pigeon.Intent == idle.Intent && pigeon.IntentTarget is null && tick < pigeon.IntentEndsTick;
+            return new Decision(idle, KeptCurrent: holding, trigger, []);
         }
 
         if (keepable)
