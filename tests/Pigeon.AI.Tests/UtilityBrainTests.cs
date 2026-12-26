@@ -125,6 +125,80 @@ public sealed class UtilityBrainTests
         }
     }
 
+    [Fact]
+    public void ScoresAboveOne_WinBySharpness_NotByAccident()
+    {
+        // Оценки больше 1 достижимы трейтами и настроением (ревью: score 2.0 при большой остроте
+        // переполнял вес в +Infinity и выбирает pool[^1]); после нормировки на лучший вариант
+        // и границы sharpness ≤ 20 розыгрыш указывает на лучший (#93, ревью).
+        var brain = TwoTargetlessIntents(0.8, 0.5, sharpness: 20, AllTraits);
+        var gifted = Pigeon(personality: new Personality(100, 100, 100, 100, 100, 100, 100), needs: new Needs(0.5, 0.5, 0.5));
+
+        Assert.True(Score(brain.Score(gifted, [], new IntentCooldowns(), 0, 0, false), IntentKind.Wander) > 1.0,
+            "оценка выше 1 — из трейтов, как в примере ревью");
+
+        var bestWins = 0;
+        for (ulong seed = 0; seed < 200; seed++)
+        {
+            var decision = brain.Decide(gifted, [], new IntentCooldowns(), 0, 0, DecisionTrigger.Completed, new Pcg32(seed, 7));
+            if (decision.Choice.Intent == IntentKind.Wander)
+            {
+                bestWins++;
+            }
+        }
+
+        Assert.InRange(bestWins, 197, 200);
+    }
+
+    [Fact]
+    public void TinyScores_DoNotZeroWeightsIntoTheWorstOption()
+    {
+        // Четвёртая степень 1e-200 — ноль: тот же итог, всегда худший вариант, хотя лучший
+        // вдвое лучше и обязан выигрывать примерно в 16 случаях из 17 (#93, ревью).
+        var brain = TwoTargetlessIntents(1e-200, 5e-201, sharpness: 4);
+        var pigeon = Pigeon(needs: new Needs(0.5, 0.5, 0.5));
+
+        var bestWins = 0;
+        for (ulong seed = 0; seed < 200; seed++)
+        {
+            var decision = brain.Decide(pigeon, [], new IntentCooldowns(), 0, 0, DecisionTrigger.Completed, new Pcg32(seed, 7));
+            if (decision.Choice.Intent == IntentKind.Wander)
+            {
+                bestWins++;
+            }
+        }
+
+        Assert.InRange(bestWins, 150, 200);
+    }
+
+    private static readonly KeyValuePair<TraitKind, double>[] AllTraits =
+    [
+        new(TraitKind.Curiosity, 1.0), new(TraitKind.Playfulness, 1.0), new(TraitKind.Sociability, 1.0),
+        new(TraitKind.Boldness, 1.0), new(TraitKind.Calmness, 1.0), new(TraitKind.Independence, 1.0),
+        new(TraitKind.Energy, 1.0),
+    ];
+
+    private static UtilityBrain TwoTargetlessIntents(
+        double best,
+        double second,
+        int sharpness,
+        IReadOnlyList<KeyValuePair<TraitKind, double>>? traits = null) =>
+        new(new BehaviorConfig(
+            10,
+            0.6,
+            0.1,
+            sharpness,
+            0.0,
+            TimeSpan.FromSeconds(60),
+            [Flat(IntentKind.Wander, best, traits), Flat(IntentKind.Rest, second, traits)]));
+
+    private static IntentDefinition Flat(
+        IntentKind kind,
+        double value,
+        IReadOnlyList<KeyValuePair<TraitKind, double>>? traits = null) =>
+        new(kind, [], [new Consideration(ConsiderationInput.None, ResponseCurve.Constant(value))], traits ?? [],
+            0.0, 0.0, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.Zero, NeedEffects.Active);
+
     [Theory]
     [InlineData(DecisionTrigger.Periodic)]
     [InlineData(DecisionTrigger.Interrupted)]

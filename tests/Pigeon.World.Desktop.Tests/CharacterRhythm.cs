@@ -76,18 +76,17 @@ internal static class CharacterRhythm
 
             if (pigeon.IntentStartedTick != previousStart || pigeon.Intent != previous)
             {
+                // Считается каждый новый старт, даже когда то же намерение restarted подряд
+                // (два Sleep или Flee одно за другим) (#93, ревью).
                 starts[pigeon.Intent] = starts.GetValueOrDefault(pigeon.Intent) + 1;
-                if (pigeon.Intent != previous)
+                if (pigeon.Intent == IntentKind.Flee)
                 {
-                    if (pigeon.Intent == IntentKind.Flee)
-                    {
-                        flees++;
-                    }
+                    flees++;
+                }
 
-                    if (pigeon.Intent == IntentKind.Sleep)
-                    {
-                        minFatigueAtSleep = Math.Min(minFatigueAtSleep, pigeon.Needs.Fatigue);
-                    }
+                if (pigeon.Intent == IntentKind.Sleep)
+                {
+                    minFatigueAtSleep = Math.Min(minFatigueAtSleep, pigeon.Needs.Fatigue);
                 }
             }
 

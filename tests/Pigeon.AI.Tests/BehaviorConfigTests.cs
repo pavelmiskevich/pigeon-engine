@@ -77,6 +77,27 @@ public sealed class BehaviorConfigTests
         Assert.Contains(error.Problems, p => p.StartsWith("sharpness", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(21)]
+    [InlineData(2_000_000_000)]
+    public void Parse_RejectsSharpnessAboveTwenty(int sharpness)
+    {
+        // Вес в степени sharpness без верхней границы вешал CPU в Developer Mode (#93, ревью).
+        var json = Minimal.Replace("\"delta\": 0.1,", $"\"delta\": 0.1, \"sharpness\": {sharpness},", StringComparison.Ordinal);
+
+        var error = Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(json));
+
+        Assert.Contains(error.Problems, p => p.StartsWith("sharpness", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Parse_AcceptsSharpnessUpToTwenty()
+    {
+        var json = Minimal.Replace("\"delta\": 0.1,", "\"delta\": 0.1, \"sharpness\": 20,", StringComparison.Ordinal);
+
+        Assert.Equal(20, BehaviorConfigJson.Parse(json).Sharpness);
+    }
+
     [Fact]
     public void Parse_IgnoresTheOrderOfIntentsAndTraits()
     {
