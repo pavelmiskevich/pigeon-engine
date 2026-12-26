@@ -69,8 +69,10 @@ public sealed class UtilityBrainTests
         var social = Brain.Score(Pigeon(Personality.Average with { Sociability = 100 }, bored), [Cursor], new IntentCooldowns(), 0, 0, false);
         var aloof = Brain.Score(Pigeon(Personality.Average with { Independence = 100 }, bored), [Cursor], new IntentCooldowns(), 0, 0, false);
 
-        Assert.Equal(1.6 / 0.4, Factor(curious, IntentKind.Explore, UtilityBrain.PersonalityFactor) / Factor(incurious, IntentKind.Explore, UtilityBrain.PersonalityFactor), 1e-9);
-        Assert.True(Score(curious, IntentKind.Explore) > 4 * Score(incurious, IntentKind.Explore), "незнакомое окно тянет любопытного ещё и новизной");
+        Assert.Equal(1.25 / 0.75, Factor(curious, IntentKind.Explore, UtilityBrain.PersonalityFactor) / Factor(incurious, IntentKind.Explore, UtilityBrain.PersonalityFactor), 1e-9);
+        // #93: трейт-веса симметричны и умерены, поэтому «любопытный + новизна» дают уже
+        // не 4-кратную, а ~3,5-кратную разницу против нелюбопытного.
+        Assert.True(Score(curious, IntentKind.Explore) > 3 * Score(incurious, IntentKind.Explore), "незнакомое окно тянет любопытного ещё и новизной");
         Assert.True(Score(social, IntentKind.SeekAttention) > 3 * Score(aloof, IntentKind.SeekAttention));
     }
 
@@ -99,6 +101,126 @@ public sealed class UtilityBrainTests
         Assert.InRange(decision.Pool.Count, 1, BehaviorConfig.Default.TopK);
         Assert.All(decision.Pool, o => Assert.True(o.Score >= best * (1 - BehaviorConfig.Default.Delta)));
         Assert.Contains(decision.Choice, decision.Pool);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Sharpness_WeighsOptionsByScoreToThePower(int sharpness)
+    {
+        var brain = new UtilityBrain(BehaviorConfig.Default with { Delta = 0.6, TopK = 10, Sharpness = sharpness });
+        var pigeon = Pigeon(needs: new Needs(0.5, 0.5, 0.5));
+        const int runs = 4000;
+
+        var decisions = Enumerable.Range(0, runs)
+            .Select(seed => brain.Decide(pigeon, [Window, Cursor, OtherMonitor], new IntentCooldowns(), 0, 0, DecisionTrigger.Completed, new Pcg32((ulong)seed, 7)))
+            .ToList();
+        var pool = decisions[0].Pool;
+        var total = pool.Sum(o => Math.Pow(o.Score, sharpness));
+
+        Assert.True(pool.Count >= 3, $"в круге {pool.Count} вариантов");
+        foreach (var option in pool)
+        {
+            var expected = Math.Pow(option.Score, sharpness) / total;
+            var share = decisions.Count(d => d.Choice.Intent == option.Intent && d.Choice.Target == option.Target) / (double)runs;
+            Assert.InRange(share, expected - 0.03, expected + 0.03);
+        }
+    }
+
+    [Fact]
+    public void ScoresAboveOne_WinBySharpness_NotByAccident()
+    {
+        // Оценки больше 1 достижимы трейтами и настроением (ревью: score 2.0 при большой остроте
+        // переполнял вес в +Infinity и выбирает pool[^1]); после нормировки на лучший вариант
+        // и границы sharpness ≤ 20 розыгрыш указывает на лучший (#93, ревью).
+        var brain = TwoTargetlessIntents(0.8, 0.5, sharpness: 20, AllTraits);
+        var gifted = Pigeon(personality: new Personality(100, 100, 100, 100, 100, 100, 100), needs: new Needs(0.5, 0.5, 0.5));
+
+        Assert.True(Score(brain.Score(gifted, [], new IntentCooldowns(), 0, 0, false), IntentKind.Wander) > 1.0,
+            "оценка выше 1 — из трейтов, как в примере ревью");
+
+        var bestWins = 0;
+        for (ulong seed = 0; seed < 200; seed++)
+        {
+            var decision = brain.Decide(gifted, [], new IntentCooldowns(), 0, 0, DecisionTrigger.Completed, new Pcg32(seed, 7));
+            if (decision.Choice.Intent == IntentKind.Wander)
+            {
+                bestWins++;
+            }
+        }
+
+        Assert.InRange(bestWins, 197, 200);
+    }
+
+    [Fact]
+    public void TinyScores_DoNotZeroWeightsIntoTheWorstOption()
+    {
+        // Четвёртая степень 1e-200 — ноль: тот же итог, всегда худший вариант, хотя лучший
+        // вдвое лучше и обязан выигрывать примерно в 16 случаях из 17 (#93, ревью).
+        var brain = TwoTargetlessIntents(1e-200, 5e-201, sharpness: 4);
+        var pigeon = Pigeon(needs: new Needs(0.5, 0.5, 0.5));
+
+        var bestWins = 0;
+        for (ulong seed = 0; seed < 200; seed++)
+        {
+            var decision = brain.Decide(pigeon, [], new IntentCooldowns(), 0, 0, DecisionTrigger.Completed, new Pcg32(seed, 7));
+            if (decision.Choice.Intent == IntentKind.Wander)
+            {
+                bestWins++;
+            }
+        }
+
+        Assert.InRange(bestWins, 150, 200);
+    }
+
+    private static readonly KeyValuePair<TraitKind, double>[] AllTraits =
+    [
+        new(TraitKind.Curiosity, 1.0), new(TraitKind.Playfulness, 1.0), new(TraitKind.Sociability, 1.0),
+        new(TraitKind.Boldness, 1.0), new(TraitKind.Calmness, 1.0), new(TraitKind.Independence, 1.0),
+        new(TraitKind.Energy, 1.0),
+    ];
+
+    private static UtilityBrain TwoTargetlessIntents(
+        double best,
+        double second,
+        int sharpness,
+        IReadOnlyList<KeyValuePair<TraitKind, double>>? traits = null) =>
+        new(new BehaviorConfig(
+            10,
+            0.6,
+            0.1,
+            sharpness,
+            0.0,
+            TimeSpan.FromSeconds(60),
+            [Flat(IntentKind.Wander, best, traits), Flat(IntentKind.Rest, second, traits)]));
+
+    private static IntentDefinition Flat(
+        IntentKind kind,
+        double value,
+        IReadOnlyList<KeyValuePair<TraitKind, double>>? traits = null) =>
+        new(kind, [], [new Consideration(ConsiderationInput.None, ResponseCurve.Constant(value))], traits ?? [],
+            0.0, 0.0, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.Zero, NeedEffects.Active);
+
+    [Theory]
+    [InlineData(DecisionTrigger.Periodic)]
+    [InlineData(DecisionTrigger.Interrupted)]
+    public void WideCircle_KeepsTheCurrentIntentOnlyWithinKeepDelta(DecisionTrigger trigger)
+    {
+        // Круг выбора широкий, но держаться за занятие, которое заметно хуже лучшего, голубь не должен:
+        // иначе угроза или интересная цель ждали бы конца занятия.
+        var brain = new UtilityBrain(BehaviorConfig.Default with { Delta = 0.6, KeepDelta = 0.1, TopK = 10, Sharpness = 3 });
+        var dull = Window with { Id = new AffordanceId(9), PlaceKey = new PlaceKey("poi:dull"), Attractiveness = 0.0, Risk = 0.6 };
+        var pigeon = Pigeon(needs: new Needs(0.2, 0.6, 0.1));
+        pigeon.StartIntent(IntentKind.Explore, dull.Id, dull.PlaceKey, 0, 1_000);
+        var options = brain.Score(pigeon, [Window, dull], new IntentCooldowns(), 10, 0, withMomentum: true);
+        var ratio = options.Single(o => o.Intent == IntentKind.Explore && o.Target == dull.Id).Score / options.Max(o => o.Score);
+        Assert.InRange(ratio, 0.4, 0.9);
+
+        var decisions = Enumerable.Range(0, 200)
+            .Select(seed => brain.Decide(pigeon, [Window, dull], new IntentCooldowns(), 10, 0, trigger, new Pcg32((ulong)seed, 7)))
+            .ToList();
+
+        Assert.Contains(decisions, d => !d.KeptCurrent);
     }
 
     [Fact]
@@ -144,7 +266,7 @@ public sealed class UtilityBrainTests
 
         Assert.InRange(leading.Count, 2, 3);
         Assert.Contains(leading, f => f.Key == "need.boredom");
-        Assert.Contains(explore.Factors, f => f.Key == UtilityBrain.PersonalityFactor && f.Value > 1.4);
+        Assert.Contains(explore.Factors, f => f.Key == UtilityBrain.PersonalityFactor && f.Value > 1.1);
         Assert.DoesNotContain(leading, f => f.Key == UtilityBrain.ConstantFactor);
     }
 
@@ -262,8 +384,8 @@ public sealed class UtilityBrainTests
     }
 
     [Theory]
-    [InlineData(0.9, 0, 0.975)]   // дом знаком так же, как цель: робкого почти не тянет на чужой монитор
-    [InlineData(0.1, 0, 1.175)]   // на новом месте робкого тянет обратно в знакомое
+    [InlineData(0.9, 0, 0.975)]  // дом знаком так же, как цель: робкого почти не тянет на чужой монитор
+    [InlineData(0.1, 0, 1.175)]  // на новом месте робкого тянет обратно в знакомое
     [InlineData(0.1, 100, 0.825)] // а любопытного — нет
     [InlineData(0.9, 100, 1.025)]
     public void NoveltyOfAnotherTerritory_IsRelativeToHome(double home, int traits, double expected)
@@ -279,8 +401,8 @@ public sealed class UtilityBrainTests
     }
 
     [Theory]
-    [InlineData(0, 1.0, 0.7)]
-    [InlineData(0, 0.5, 0.85)]
+    [InlineData(0, 1.0, 0.85)]
+    [InlineData(0, 0.5, 0.925)]
     [InlineData(50, 1.0, 1.0)]
     [InlineData(100, 1.0, 1.0)]
     public void HomeAttachment_HoldsTheTimidAtAFamiliarHome(int traits, double home, double expected)

@@ -17,6 +17,14 @@ namespace Pigeon.Testing;
 /// отсутствия; голубь запоминает насест при первом взгляде на мир, а новизна цели меняет оценку
 /// explore и relocate. Сценарий не менялся.
 /// </para>
+/// <para>
+/// #93: баланс скуки и мягкий выбор — характер влияет на рост скуки (выше среднего черта до ×5,6,
+/// снятие отставая — ×4,7), кривая `need.boredom` у `explore` `0.25 → 0.6` с нижним краем `0.1`
+/// и `needs.boredom −3.0`, у `relocate` `novelty` 0.25, `homeAttachment` 0.15 и пауза 1500 с,
+/// круг выбора topK 10 / delta 0.4 / keepDelta 0.1 / sharpness 4 с весом,
+/// нормированным на лучший вариант. Голубь чаще меняет намерение, поэтому хеш сменился;
+/// сценарий не менялся.
+/// </para>
 /// </remarks>
 internal static class GoldenSimulation
 {
@@ -27,7 +35,7 @@ internal static class GoldenSimulation
     /// гладят, берут в руки, к нему подходит курсор (M1.6).
     /// </summary>
     public const long Ticks = 36_000;
-    public const ulong ExpectedHash = 0xA575_8C8F_3889_A6F4UL;
+    public const ulong ExpectedHash = 0x27D6_5E99_33B2_11E0UL;
 
     public static JournalEntry[] Journal() =>
     [

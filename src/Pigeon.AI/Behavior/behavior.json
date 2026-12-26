@@ -2,6 +2,26 @@
 //
 // Оценка варианта = произведение considerations (с поправкой на их число)
 //                 × вес трейтов × модификатор настроения × (1 + momentum для текущего намерения).
+// selection: круг выбора — варианты не ниже 60 % лучшей оценки (delta 0,4); из них topK лучших
+//   разыгрываются с весом (оценка/лучшая)^sharpness (целое ≥ 1; 1 — пропорционально оценке).
+//   Текущее намерение при плановом пересмотре и прерывании остаётся, только если оно не хуже
+//   лучшего больше чем на keepDelta (≤ delta); momentum — его надбавка к оценке.
+//   delta узкая (#93, ревью): в круг попадают только близкие по оценке варианты, разница между
+//   ними — острота sharpness, удержание текущего намерения измеряется отдельным порогом keepDelta.
+//
+// Про баланс скуки (#93) и перелёты: пока скука низкая, лучше всех wander (~0,25), и перелёт
+// попадает в круг, только если его оценка не ниже ~0,15. Нижний край кривой скуки relocate
+// (0.115) стоит у границы круга: при нулевой скуке перелёт в круге у всех, но почти не
+// выигрывает розыгрыш; с ростом скуки его вес растёт в четвёртой степени. Рост и снятие скуки
+// от характера задаёт NeedModel: выше среднего черта любопытство растит рост до ×5,6 (снятие
+// отставая — ×4,7), ниже среднего — по-прежнему ×0,4..×1,6 и ×0,7..×1,3. Поэтому любопытный
+// улетает на новую территорию в первые минуты и держит плато скуки 0,6–0,7 (40–60 перелётов
+// в сутки), средний входит в игру на своём плато (~0,33, 20–30 перелётов), робкий (×0,4)
+// дотягивает до кривой только на утренних пиках (2–6 перелётов, не раньше часа). Снятие
+// намерением действует только пока скука выше нуля (намерение не меняет знак потребности),
+// потому полёт и не может сам утопить ту потребность, что его вызвала. Снятие подбирают по
+// характеру: observe снимает мало, но доступный всем; быстрее всех снимают explore (−3.0)
+// и play (−3.0, нужен партнёр), relocate (−2.0) — чуть медленнее, зато доступен один.
 //
 // consideration: input — что измеряем; curve — constant | linear | smoothstep | power;
 //   вход x переводится в t = (x − from) / (to − from) в пределах 0..1, затем в min..max.
@@ -23,8 +43,10 @@
 // Изменение значений меняет эталонный хеш симуляции (ADR-0016).
 {
   "selection": {
-    "topK": 3,
-    "delta": 0.1,
+    "topK": 10,
+    "delta": 0.4,
+    "keepDelta": 0.1,
+    "sharpness": 4,
     "momentum": 0.25,
     "travelCostScaleSeconds": 60
   },
@@ -37,7 +59,7 @@
       "traits": { "energy": 0.3 },
       "durationSeconds": [30, 90],
       "cooldownSeconds": 0,
-      "needs": { "fatigue": 1.0, "boredom": 1.0, "attention": 1.0 }
+      "needs": { "fatigue": 1.0, "boredom": 0.4, "attention": 1.0 }
     },
     "rest": {
       "considerations": [
@@ -47,7 +69,7 @@
       "mood": { "arousal": -0.3 },
       "durationSeconds": [60, 180],
       "cooldownSeconds": 120,
-      "needs": { "fatigue": -0.3, "boredom": 1.0, "attention": 1.0 }
+      "needs": { "fatigue": -0.3, "boredom": 0.8, "attention": 1.0 }
     },
     "sleep": {
       "considerations": [
@@ -67,22 +89,22 @@
       "traits": { "calmness": 0.3 },
       "durationSeconds": [20, 45],
       "cooldownSeconds": 300,
-      "needs": { "fatigue": 0.4, "boredom": 0.5, "attention": 1.0 }
+      "needs": { "fatigue": 0.4, "boredom": -0.8, "attention": 1.0 }
     },
     "explore": {
       "targets": ["pointOfInterest", "perchSpot", "restSpot"],
       "visitsTarget": true,
-      "novelty": 0.25,
+      "novelty": 0.7,
       "considerations": [
-        { "input": "need.boredom", "curve": "smoothstep", "from": 0.1, "to": 0.7, "min": 0.15, "max": 1.0 },
+        { "input": "need.boredom", "curve": "smoothstep", "from": 0.25, "to": 0.6, "min": 0.1, "max": 1.0 },
         { "input": "target.attractiveness", "curve": "linear", "min": 0.4, "max": 1.0 },
         { "input": "target.risk", "curve": "linear", "from": 1.0, "to": 0.0, "min": 0.1, "max": 1.0 },
         { "input": "target.travel", "curve": "linear", "from": 1.0, "to": 0.0, "min": 0.5, "max": 1.0 }
       ],
-      "traits": { "curiosity": 0.6, "boldness": 0.2 },
+      "traits": { "curiosity": 0.25, "boldness": 0.1 },
       "durationSeconds": [40, 120],
-      "cooldownSeconds": 90,
-      "needs": { "fatigue": 1.3, "boredom": -2.5, "attention": 1.0 }
+      "cooldownSeconds": 60,
+      "needs": { "fatigue": 1.3, "boredom": -3.0, "attention": 1.0 }
     },
     "observe": {
       "targets": ["pointOfInterest", "attentionTarget"],
@@ -140,16 +162,16 @@
       "targets": ["territoryZone"],
       "visitsTarget": true,
       "novelty": 0.25,
-      "homeAttachment": 0.3,
+      "homeAttachment": 0.15,
       "considerations": [
-        { "input": "need.boredom", "curve": "smoothstep", "from": 0.1, "to": 0.6, "min": 0.2, "max": 1.0 },
+        { "input": "need.boredom", "curve": "smoothstep", "from": 0.3, "to": 0.6, "min": 0.115, "max": 1.0 },
         { "input": "target.attractiveness", "curve": "linear", "min": 0.4, "max": 1.0 },
         { "input": "target.travel", "curve": "linear", "from": 1.0, "to": 0.0, "min": 0.5, "max": 1.0 },
         { "input": "need.fatigue", "curve": "linear", "from": 0.9, "to": 0.4, "min": 0.2, "max": 1.0 }
       ],
-      "traits": { "curiosity": 0.3, "energy": 0.3, "boldness": 0.2 },
+      "traits": { "curiosity": 0.08, "energy": 0.1, "boldness": -0.1 },
       "durationSeconds": [20, 40],
-      "cooldownSeconds": 600,
+      "cooldownSeconds": 1500,
       "needs": { "fatigue": 2.0, "boredom": -2.0, "attention": 1.0 }
     },
     "flee": {

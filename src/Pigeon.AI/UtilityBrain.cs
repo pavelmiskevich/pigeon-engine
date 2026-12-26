@@ -1,4 +1,5 @@
 using Pigeon.AI.Behavior;
+using Pigeon.Common.Numerics;
 using Pigeon.Common.Randomness;
 using Pigeon.Core;
 using Pigeon.World.Abstractions;
@@ -56,10 +57,13 @@ public sealed record Decision(ScoredOption Choice, bool KeptCurrent, DecisionTri
 /// <remarks>
 /// Оценка — произведение considerations с поправкой на их число (иначе намерение с четырьмя
 /// множителями всегда проигрывало бы намерению с одним), умноженное на вес трейтов, модификатор
-/// настроения, новизну цели (по памяти голубя) и надбавку текущему намерению. Выбор — случайный, пропорционально оценке, из
-/// лучших <see cref="BehaviorConfig.TopK"/> в пределах <see cref="BehaviorConfig.Delta"/> от
-/// лучшего. При плановом пересмотре текущее намерение остаётся, пока оно в этом наборе: так
-/// голубь не дёргается между близкими вариантами.
+/// настроения, новизну цели (по памяти голубя) и надбавку текущему намерению. Выбор — случайный, с
+/// весом «отношение оценки к лучшей в степени <see cref="BehaviorConfig.Sharpness"/>», из лучших
+/// <see cref="BehaviorConfig.TopK"/> в пределах <see cref="BehaviorConfig.Delta"/> от лучшего:
+/// множители характера и новизны действуют как склонность, а не как порог (#93). При плановом
+/// пересмотре и прерывании текущее намерение остаётся, пока оно в пределах
+/// <see cref="BehaviorConfig.KeepDelta"/> от лучшего: так голубь не дёргается между близкими
+/// вариантами, но и не держится за заметно худший.
 /// </remarks>
 public sealed class UtilityBrain
 {
@@ -159,22 +163,29 @@ public sealed class UtilityBrain
 
         if (keepable)
         {
-            var current = pool.FirstOrDefault(o => o.Intent == pigeon.Intent && o.Target == pigeon.IntentTarget);
+            // Удержание — по узкому кругу keepDelta: в широком круге выбора голубь держался бы за
+            // заметно худшее занятие, и угроза или интересная цель ждали бы его конца.
+            var keepFrom = pool[0].Score * (1.0 - _config.KeepDelta);
+            var current = pool.FirstOrDefault(o => o.Intent == pigeon.Intent && o.Target == pigeon.IntentTarget && o.Score >= keepFrom);
             if (current is not null)
             {
                 return new Decision(current, KeptCurrent: true, trigger, pool);
             }
         }
 
-        var total = pool.Sum(o => o.Score);
+        // Вес нормирован на лучший вариант и посчитан один раз: лучший вес ровно 1.0, и ни
+        // переполнение, ни обнуление не могут сбить розыгрыш на худший вариант (#93, ревью).
+        var bestScore = pool[0].Score;
+        var weights = pool.Select(o => Weight(o.Score, bestScore)).ToArray();
+        var total = weights.Sum();
         var roll = random.NextDouble() * total;
         var chosen = pool[^1];
-        foreach (var option in pool)
+        for (var i = 0; i < pool.Count; i++)
         {
-            roll -= option.Score;
+            roll -= weights[i];
             if (roll < 0.0)
             {
-                chosen = option;
+                chosen = pool[i];
                 break;
             }
         }
@@ -203,6 +214,15 @@ public sealed class UtilityBrain
 
     private IntentDefinition Definition(IntentKind intent) =>
         _config.Find(intent) ?? throw new ArgumentOutOfRangeException(nameof(intent), intent, "Намерения нет в каталоге.");
+
+    /// <summary>
+    /// Вес варианта в розыгрыше: во сколько раз его оценка меньше лучшей, возведённое в целую
+    /// степень <see cref="BehaviorConfig.Sharpness"/> двоичным возведением — результат одинаков
+    /// на всех платформах (ADR-0016). У лучшего варианта вес ровно 1.0, поэтому ни переполнение,
+    /// ни обнуление не могут сломать розыгрыш (#93, ревью); при остроте 1 вес пропорционален оценке.
+    /// </summary>
+    private double Weight(double score, double best) =>
+        DeterministicMath.PowInt(score / best, _config.Sharpness);
 
     private List<ScoredOption> Pool(IReadOnlyList<ScoredOption> options)
     {
