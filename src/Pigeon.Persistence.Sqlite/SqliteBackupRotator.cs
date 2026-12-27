@@ -56,7 +56,7 @@ public sealed class SqliteBackupRotator
         return CreateBackup(now);
     }
 
-    /// <exception cref="IOException">Базы нет, она пустая или копия не прошла проверку.</exception>
+    /// <exception cref="IOException">Базы нет, она пустая, повреждена или копия не прошла проверку.</exception>
     public string CreateBackup(DateTimeOffset now)
     {
         if (!File.Exists(_databasePath))
@@ -88,6 +88,14 @@ public sealed class SqliteBackupRotator
                 if (SqliteConnections.Scalar<int>(destination, "PRAGMA user_version;") != schema)
                 {
                     throw new IOException($"Копия «{temporary}» не совпала с базой по версии схемы.");
+                }
+
+                // Копия повторяет страницы как есть, поэтому битая база стала бы свежей копией и
+                // вытеснила бы исправные: проверяем цель до того, как копия зачтена (#110).
+                var verdict = StoreIntegrity.Verdict(destination);
+                if (!string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new IOException($"«{_databasePath}» не прошла проверку целостности — копия не создана: {verdict}");
                 }
             }
 
