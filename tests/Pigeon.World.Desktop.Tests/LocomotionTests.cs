@@ -254,6 +254,32 @@ public sealed class LocomotionTests
         Assert.DoesNotContain(run.Gaits, g => g == Gait.Fly);
     }
 
+    [Fact]
+    public void WakingAfterQuiet_FirstFrameDoesNotWalkTheQuietAway()
+    {
+        var (_, locomotion, _) = Create(FakeDesktop.LaptopOnly());
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Wander, null, 1);
+        run.For(TimeSpan.FromSeconds(1));
+        var x = locomotion.Body.X;
+
+        locomotion.StopForQuiet(run.Now);
+        locomotion.Execute(IntentKind.Wander, null, 2);
+
+        // В тишине хост Update не зовёт; первый кадр после пробуждения не должен отшагать всю
+        // тишину разом — иначе голубь «телепортируется» через экран (#92, ревью).
+        var wake = run.Now + TimeSpan.FromHours(1);
+        locomotion.Update(wake);
+        Assert.Equal(x, locomotion.Body.X, 1e-9);
+
+        for (var elapsed = Frame; elapsed <= TimeSpan.FromSeconds(10); elapsed += Frame)
+        {
+            locomotion.Update(wake + elapsed);
+        }
+
+        Assert.NotEqual(x, locomotion.Body.X, 1e-9);
+    }
+
     private static AffordanceId Territory(DesktopWorld world) =>
         world.Current().Single(a => a.Kind == AffordanceKind.TerritoryZone).Id;
 

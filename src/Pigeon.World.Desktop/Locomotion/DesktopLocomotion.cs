@@ -124,7 +124,8 @@ public sealed class DesktopLocomotion
     private readonly Queue<Step> _steps = new();
     private Step? _step;
     private TimeSpan _stepStarted;
-    private TimeSpan _lastUpdate;
+    /// <summary>Время последнего <see cref="Update"/>; null — после тишины: первый кадр после пробуждения без прыжка.</summary>
+    private TimeSpan? _lastUpdate;
     private PlaceKey? _surface;
     private (IntentKind Intent, AffordanceId? Target, long Started)? _executing;
     private (IntentKind Intent, AffordanceId? Target, long Started)? _requested;
@@ -196,15 +197,13 @@ public sealed class DesktopLocomotion
             return;
         }
 
-        var monitor = _world.MonitorAt(Body.X, Body.Y - 1)?.Key ?? Body.Monitor ?? _world.PigeonMonitor;
-        var landing = _world.SurfaceBelow(Body.X, Body.Y) ?? (monitor is { } key ? _world.HomeSurface(key) : null);
-        if (landing is null)
+        if (LandingBelow() is not { } landing)
         {
             Body = Body with { Gait = Gait.Hidden };
             return;
         }
 
-        Fall(landing, now, fromTop: false);
+        TouchDown(landing, now, quiet: false);
     }
 
     /// <summary>
@@ -217,22 +216,23 @@ public sealed class DesktopLocomotion
     {
         Abort();
         _requested = null;
+        // Время последнего кадра обнуляется: первый кадр после пробуждения идёт без продвижения,
+        // иначе тишина отшагалась бы рывком (#92, ревью).
+        _lastUpdate = null;
         if (Body.Gait == Gait.Hidden)
         {
             _surface = null;
             return;
         }
 
-        var monitor = _world.MonitorAt(Body.X, Body.Y - 1)?.Key ?? Body.Monitor ?? _world.PigeonMonitor;
-        var landing = _world.SurfaceBelow(Body.X, Body.Y) ?? (monitor is { } key ? _world.HomeSurface(key) : null);
-        if (landing is null)
+        if (LandingBelow() is not { } landing)
         {
             Body = Body with { Gait = Gait.Hidden };
             _surface = null;
             return;
         }
 
-        Place(landing, now);
+        TouchDown(landing, now, quiet: true);
     }
 
     /// <summary>Тычок (ТЗ §11.8): стоящий или идущий голубь вздрагивает — подскакивает — и продолжает.</summary>
@@ -264,7 +264,9 @@ public sealed class DesktopLocomotion
     public IReadOnlyList<LocomotionEvent> Update(TimeSpan now)
     {
         var events = new List<LocomotionEvent>();
-        var dt = Math.Max(0, (now - _lastUpdate).TotalSeconds);
+        // После тишины (_lastUpdate == null) кадр без продвижения: иначе голубь одним разом
+        // отшагал бы всю тишину и «телепортировался» через экран (#92, ревью).
+        var dt = _lastUpdate is { } last ? Math.Max(0, (now - last).TotalSeconds) : 0.0;
         _lastUpdate = now;
 
         if (IsHeld || (Body.Gait == Gait.Hidden && _step is null && !EnsurePlaced(now)))
@@ -324,14 +326,7 @@ public sealed class DesktopLocomotion
             Abort();
             if (displaced.To is { } to && _world.HomeSurface(to) is { } home)
             {
-                if (quiet)
-                {
-                    Place(home, now);
-                }
-                else
-                {
-                    Fall(home, now, fromTop: true);
-                }
+                TouchDown(home, now, quiet, fromTop: true);
             }
             else
             {
@@ -358,14 +353,7 @@ public sealed class DesktopLocomotion
         events.Add(new FootingGone(DisplacementReason.PlaceGone));
         if ((_world.SurfaceBelow(Body.X, Body.Y) ?? (Body.Monitor is { } monitor ? _world.HomeSurface(monitor) : null)) is { } below)
         {
-            if (quiet)
-            {
-                Place(below, now);
-            }
-            else
-            {
-                Fall(below, now, fromTop: false);
-            }
+            TouchDown(below, now, quiet);
         }
         else
         {
@@ -583,7 +571,7 @@ public sealed class DesktopLocomotion
         }
 
         _step = step;
-        _stepStarted = _lastUpdate;
+        _stepStarted = _lastUpdate ?? default;
     }
 
     private void QueueFlight(Surface landing, double x) => _steps.Enqueue(new FlightStep(FlightLegs(landing, x), landing));
@@ -666,6 +654,29 @@ public sealed class DesktopLocomotion
         if (landing.Monitor != _world.PigeonMonitor)
         {
             _world.MovePigeonTo(landing.Monitor);
+        }
+    }
+
+    /// <summary>Куда голубю опуститься: поверхность под собой, иначе — стол своего монитора; null — прятаться.</summary>
+    private Surface? LandingBelow()
+    {
+        var monitor = _world.MonitorAt(Body.X, Body.Y - 1)?.Key ?? Body.Monitor ?? _world.PigeonMonitor;
+        return _world.SurfaceBelow(Body.X, Body.Y) ?? (monitor is { } key ? _world.HomeSurface(key) : null);
+    }
+
+    /// <summary>
+    /// Опустить голубя на <paramref name="landing"/>: в тишине — поставить сразу (падать некому,
+    /// #31), иначе — уронить падением, с верхнего края монитора, если прежний экран пропал.
+    /// </summary>
+    private void TouchDown(Surface landing, TimeSpan now, bool quiet, bool fromTop = false)
+    {
+        if (quiet)
+        {
+            Place(landing, now);
+        }
+        else
+        {
+            Fall(landing, now, fromTop);
         }
     }
 
