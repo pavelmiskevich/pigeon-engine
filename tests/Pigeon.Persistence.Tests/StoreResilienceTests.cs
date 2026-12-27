@@ -59,6 +59,31 @@ public sealed class StoreResilienceTests
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData(5)] // SQLITE_BUSY
+    [InlineData(6)] // SQLITE_LOCKED
+    [InlineData(10)] // SQLITE_IOERR
+    public void CandidateRejection_TransientSqliteError_IsNotRejectionOfTheCopy(int code)
+    {
+        // Временная ошибка — не приговор копии: иначе копия, которую секунду держал антивирус,
+        // выглядела бы испорченной, а хост потерял бы её из-за мимолётной блокировки (#110, #95).
+        Assert.False(SqlitePetStore.IsCandidateRejection(new SqliteException("database is locked", code)));
+    }
+
+    [Fact]
+    public void CandidateRejection_Cancellation_IsNotRejectionOfTheCopy() =>
+        Assert.False(SqlitePetStore.IsCandidateRejection(new OperationCanceledException()));
+
+    [Fact]
+    public void CandidateRejection_MigrationErrorAndForeignSchema_RejectTheCopy()
+    {
+        // duplicate column name — SQLITE_ERROR: копия не мигрируется, пробуем следующую (#95, ревью).
+        Assert.True(SqlitePetStore.IsCandidateRejection(new SqliteException("table pets already exists", 1)));
+        Assert.True(SqlitePetStore.IsCandidateRejection(new SqliteException("file is not a database", 26)));
+        Assert.True(SqlitePetStore.IsCandidateRejection(new InvalidDataException("в копии нет нужных таблиц")));
+        Assert.True(SqlitePetStore.IsCandidateRejection(new NotSupportedException("схема из будущей версии")));
+    }
+
     [Fact]
     public void Verdict_TransientLock_PropagatesTransientCodeWithoutCorruptionDisguise()
     {
@@ -375,9 +400,9 @@ public sealed class StoreResilienceTests
     [Fact]
     public async Task Restoration_SkipsTheBackupThatFailsToMigrateAndTakesTheUsableOne()
     {
-        // Свежая копия помечена версией схемы ниже своей собственной структуры: миграция падает
-        // на duplicate column name. Это отказ кандидата, а не конец перебора — обязана встать
-        // старшая исправная копия (#95, ревью).
+        // Свежая копия помечена версией 3 при структуре 4 и с уже существующей таблицей pets:
+        // проверку пригодности она проходит, но миграция v3→v4 падает на «table pets already
+        // exists». Это отказ кандидата, а не конец перебора — обязана встать старшая копия (#95, ревью).
         using var db = new TestDatabase();
         var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
         var simulation = TestDatabase.RunSimulation(Seed, 1200);
@@ -386,7 +411,7 @@ public sealed class StoreResilienceTests
         var rotator = new SqliteBackupRotator(db.Path, backups);
         var older = rotator.CreateBackup(Now.AddDays(-1));
         var fresher = rotator.CreateBackup(Now);
-        TestDatabase.Execute(fresher, "PRAGMA user_version = 1;");
+        TestDatabase.Execute(fresher, "PRAGMA user_version = 3; ALTER TABLE snapshots DROP COLUMN saved_at;");
         await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
 
         var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
@@ -399,8 +424,8 @@ public sealed class StoreResilienceTests
     [Fact]
     public async Task Restoration_WhenNoBackupHasTheStoredSchema_KeepsTheOriginalInPlace()
     {
-        // Все копии без таблицы снимков: ни одна не пригодна, поэтому оригинал обязан остаться
-        // на своём пути, а ошибка — сказать, почему копия отброшена (#95, ревью).
+        // Все копии без таблицы снимков: ни одна не годится ещё до постановки, поэтому оригинал
+        // обязан остаться на своём пути, копии — в своём каталоге, а карантин — не появиться (#95, ревью).
         using var db = new TestDatabase();
         var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
         var simulation = TestDatabase.RunSimulation(Seed, 1200);
@@ -419,7 +444,8 @@ public sealed class StoreResilienceTests
         var error = await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
             await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
 
-        Assert.IsType<InvalidDataException>(error.InnerException);
+        Assert.Contains("пригодной резервной копии нет", error.Message);
+        Assert.IsType<SqliteException>(error.InnerException);
         Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken));
         Assert.Empty(Directory.EnumerateFiles(db.Directory, "*.corrupt-*"));
         Assert.Equal(copies.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
@@ -428,8 +454,9 @@ public sealed class StoreResilienceTests
     [Fact]
     public async Task Restoration_WhenNoBackupMigrates_KeepsTheOriginalInPlace()
     {
-        // Все копии не мигрируются (версия схемы ниже собственной структуры): перебор обязан
-        // дойти до конца и честно отказать, не трогая ни оригинал, ни копии (#95, ревью).
+        // Все копии проходят проверку пригодности, но не мигрируются (версия 3 при структуре 4
+        // и занятом имени pets): перебор обязан дойти до конца и честно отказать последней
+        // причиной, не трогая ни оригинал, ни копии (#95, ревью).
         using var db = new TestDatabase();
         var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
         var simulation = TestDatabase.RunSimulation(Seed, 1200);
@@ -439,7 +466,7 @@ public sealed class StoreResilienceTests
         var copies = new[] { rotator.CreateBackup(Now.AddDays(-1)), rotator.CreateBackup(Now) };
         foreach (var copy in copies)
         {
-            TestDatabase.Execute(copy, "PRAGMA user_version = 1;");
+            TestDatabase.Execute(copy, "PRAGMA user_version = 3; ALTER TABLE snapshots DROP COLUMN saved_at;");
         }
 
         await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
@@ -448,7 +475,9 @@ public sealed class StoreResilienceTests
         var error = await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
             await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
 
+        Assert.Contains("последняя отклонена", error.Message);
         var inner = Assert.IsType<SqliteException>(error.InnerException);
+        Assert.Equal(1, inner.SqliteErrorCode);
         Assert.False(TransientRetry.IsTransient(inner), "ошибка миграции не временная: перебор её не повторяет");
         Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken));
         Assert.Empty(Directory.EnumerateFiles(db.Directory, "*.corrupt-*"));
