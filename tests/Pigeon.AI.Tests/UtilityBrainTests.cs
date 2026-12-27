@@ -41,6 +41,51 @@ public sealed class UtilityBrainTests
     }
 
     [Fact]
+    public void Quiet_LeavesOnlyQuietIntents()
+    {
+        var options = Brain.Score(Pigeon(needs: new Needs(0.6, 0.9, 0.9)), [Window, Cursor, OtherMonitor], new IntentCooldowns(), 0, 0, false, quiet: true);
+
+        Assert.Equal([IntentKind.Rest, IntentKind.Sleep, IntentKind.Groom], options.Select(o => o.Intent));
+    }
+
+    [Fact]
+    public void Quiet_WithNothingAvailable_Rests()
+    {
+        var cooldowns = new IntentCooldowns();
+        cooldowns.Start(IntentKind.Rest, 100);
+        cooldowns.Start(IntentKind.Sleep, 100);
+        cooldowns.Start(IntentKind.Groom, 100);
+
+        var decision = Brain.Decide(Pigeon(), [Window, Cursor], cooldowns, 0, 0, DecisionTrigger.Completed, new Pcg32(1, 1), quiet: true);
+
+        Assert.Equal(IntentKind.Rest, decision.Choice.Intent);
+        Assert.Null(decision.Choice.Target);
+    }
+
+    [Fact]
+    public void Quiet_CompletedOrFailedRestOnCooldown_IsNotHeldAsCurrent()
+    {
+        var cooldowns = new IntentCooldowns();
+        cooldowns.Start(IntentKind.Rest, 300);
+        cooldowns.Start(IntentKind.Sleep, 300);
+        cooldowns.Start(IntentKind.Groom, 300);
+        var resting = Pigeon();
+        resting.StartIntent(IntentKind.Rest, null, null, 100, 200);
+
+        // Завершённый или сорванный при пустом пуле отдых обязан получить новый срок, а не
+        // держаться как текущий: иначе «Completed» повторялся бы каждый тик, а после неудачи
+        // то же намерение — новая попытка, а не продолжение (#92, ревью).
+        var completed = Brain.Decide(resting, [], cooldowns, 200, 0, DecisionTrigger.Completed, new Pcg32(1, 1), quiet: true);
+        var failed = Brain.Decide(resting, [], cooldowns, 150, 0, DecisionTrigger.Failed, new Pcg32(1, 1), quiet: true);
+        var periodic = Brain.Decide(resting, [], cooldowns, 150, 0, DecisionTrigger.Periodic, new Pcg32(1, 1), quiet: true);
+
+        Assert.Equal(IntentKind.Rest, completed.Choice.Intent);
+        Assert.False(completed.KeptCurrent);
+        Assert.False(failed.KeptCurrent);
+        Assert.True(periodic.KeptCurrent);
+    }
+
+    [Fact]
     public void CoolingDownIntent_IsNotACandidate()
     {
         var cooldowns = new IntentCooldowns();

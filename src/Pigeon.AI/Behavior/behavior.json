@@ -20,6 +20,8 @@
 // homeAttachment: привязанность к дому у целей territoryZone (#89) — множитель
 //   1 − w · знакомство дома · max(0, −склонность): робкого держит обжитой монитор, у среднего и
 //   любопытного множитель 1. Дом обживается временем на нём (MemoryRules.DwellGain).
+// quiet: намерение тихое — в режиме тишины голубь выбирает только такие (#31, ТЗ §11.7); если
+//   все они недоступны, он отдыхает (rest).
 // Изменение значений меняет эталонный хеш симуляции (ADR-0016).
 {
   "selection": {
@@ -47,6 +49,7 @@
       "mood": { "arousal": -0.3 },
       "durationSeconds": [60, 180],
       "cooldownSeconds": 120,
+      "quiet": true,
       "needs": { "fatigue": -0.3, "boredom": 1.0, "attention": 1.0 }
     },
     "sleep": {
@@ -57,6 +60,7 @@
       "traits": { "energy": -0.3 },
       "durationSeconds": [600, 1200],
       "cooldownSeconds": 3600,
+      "quiet": true,
       "needs": { "fatigue": -1.6, "boredom": 0.0, "attention": 0.3 }
     },
     "groom": {
@@ -67,6 +71,7 @@
       "traits": { "calmness": 0.3 },
       "durationSeconds": [20, 45],
       "cooldownSeconds": 300,
+      "quiet": true,
       "needs": { "fatigue": 0.4, "boredom": 0.5, "attention": 1.0 }
     },
     "explore": {

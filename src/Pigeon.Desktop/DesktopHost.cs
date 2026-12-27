@@ -47,13 +47,15 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
     /// <summary>Сколько поглаженный голубь сидит довольный.</summary>
     private static readonly TimeSpan PettedFor = TimeSpan.FromSeconds(2.5);
 
-    private static readonly TimeSpan HideFor = TimeSpan.FromHours(1);
+    /// <summary>«Тихо на час» из меню голубя (#31).</summary>
+    private static readonly TimeSpan QuietHour = TimeSpan.FromHours(1);
 
     /// <summary>Середина голубя над лапами, логические пиксели экрана: до неё считается расстояние до курсора.</summary>
     private const double BodyMiddle = 20;
 
-    private const int MenuHide = 1;
+    private const int MenuQuietHour = 1;
     private const int MenuQuit = 2;
+    private const int MenuQuietMorning = 3;
 
     public int Run()
     {
@@ -84,7 +86,42 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var cursorKnown = probe.Checks.Any(c => c.Capability == Capability.GlobalCursor && c.IsUsable);
         var gestures = new PointerGestures();
         var petted = (Since: TimeSpan.Zero, Until: TimeSpan.Zero);
-        var hiddenUntil = TimeSpan.Zero;
+
+        // Тишина (#31): ручная из меню и автоматическая при полноэкранном приложении (C14). В
+        // замере полный экран не опрашивается: замер не должен зависеть от того, что открыто.
+        var fullscreenKnown = measurement is null && probe.Checks.Any(c => c.Capability == Capability.FullscreenDetection && c.IsUsable);
+        var quiet = new QuietMode();
+        quiet.Update(clock.Elapsed, fullscreenKnown && FullscreenState.Read());
+        if (simulation.IsQuietPlanned != quiet.IsQuiet)
+        {
+            // Голубь из снимка затих в прошлом запуске, а тишины больше нет — или наоборот. Сверка
+            // с ожидающим состоянием (#92, ревью): снимок мог сохраниться между подачей
+            // QuietChanged и ближайшим тиком.
+            Announce(quiet, simulation, log);
+        }
+
+        // Смена тишины (#31). На входе, пока окно не скрыто, тишина забирает себе локомоцию,
+        // жесты и мышь (#92, ревью): очередь указателя больше не наша, несённого голубя тишина
+        // отпускает с парным UserDropped, летящего — усаживает посреди перелёта, без ложного
+        // отчёта об исполнении и на том же мониторе, где застала.
+        void AnnounceQuiet()
+        {
+            Announce(quiet, simulation, log);
+            if (!quiet.IsQuiet)
+            {
+                return;
+            }
+
+            pointer.Clear();
+            var here = locomotion.Body;
+            gestures.Cancel(here.X, here.Y);
+            if (locomotion.IsHeld)
+            {
+                simulation.Submit(new UserDropped());
+            }
+
+            locomotion.StopForQuiet(clock.Elapsed);
+        }
 
         var stage = new PigeonStage(settings.SizeOnScreen);
         var player = new ClipPlayer();
@@ -115,32 +152,68 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                         simulation.Submit(new FootingLost(displaced.Reason));
                     }
 
-                    Report(locomotion.OnWorldChanged(changes, now), simulation);
+                    Report(locomotion.OnWorldChanged(changes, now, quiet.IsQuiet), simulation);
+
+                    if (quiet.Update(now, fullscreenKnown && FullscreenState.Read()))
+                    {
+                        AnnounceQuiet();
+                    }
                 }
 
-                while (pointer.TryDequeue(out var input))
+                if (quiet.IsQuiet)
                 {
-                    foreach (var gesture in Recognize(gestures, input, now))
+                    // Скрытому окну остаётся только WM_CAPTURECHANGED — жесты сброшены на входе,
+                    // очередь чистим, чтобы тычки и меню не жили до пробуждения (#92, ревью).
+                    pointer.Clear();
+                }
+                else
+                {
+                    while (pointer.TryDequeue(out var input))
                     {
-                        Interact(gesture, locomotion, simulation, now, ref petted);
-                    }
-
-                    if (input.Action == PointerAction.RightUp)
-                    {
-                        MenuItem?[] items = [new MenuItem(MenuHide, "Скрыть на час"), null, new MenuItem(MenuQuit, "Выход")];
-                        switch (PopupMenu.Show(pigeon.Handle, input.X, input.Y, items))
+                        foreach (var gesture in Recognize(gestures, input, now))
                         {
-                            case MenuHide:
-                                hiddenUntil = clock.Elapsed + HideFor;
-                                break;
-                            case MenuQuit:
-                                MessageLoop.Quit();
-                                break;
+                            Interact(gesture, locomotion, simulation, now, ref petted);
+                        }
+
+                        if (input.Action == PointerAction.RightUp)
+                        {
+                            MenuItem?[] items =
+                            [
+                                new MenuItem(MenuQuietHour, "Тихо на час"),
+                                new MenuItem(MenuQuietMorning, "Тихо до утра"),
+                                null,
+                                new MenuItem(MenuQuit, "Выход"),
+                            ];
+                            switch (PopupMenu.Show(pigeon.Handle, input.X, input.Y, items))
+                            {
+                                case MenuQuietHour:
+                                    if (quiet.QuietFor(QuietHour, clock.Elapsed))
+                                    {
+                                        AnnounceQuiet();
+                                    }
+
+                                    break;
+                                case MenuQuietMorning:
+                                    if (quiet.QuietFor(QuietMode.UntilMorning(DateTime.Now), clock.Elapsed))
+                                    {
+                                        AnnounceQuiet();
+                                    }
+
+                                    break;
+                                case MenuQuit:
+                                    MessageLoop.Quit();
+                                    break;
+                            }
+
+                            // Меню модальное и тянется долго: время берём заново, иначе оставшаяся
+                            // итерация цикла передаст локомоции и паузеру время до открытия меню.
+                            now = clock.Elapsed;
                         }
                     }
                 }
 
-                var hidden = now < hiddenUntil || measurement is { Hidden: true };
+                // В тишине окна скрыты и кадров нет (ТЗ §37: 0 fps).
+                var hidden = quiet.IsQuiet || measurement is { Hidden: true };
                 if (cursorKnown && measurement is null)
                 {
                     var seen = locomotion.Body;
@@ -148,7 +221,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     (double X, double Y)? middle = shown is not null && !hidden && !locomotion.IsHeld
                         ? (seen.X, seen.Y - (BodyMiddle * scale))
                         : null;
-                    (double X, double Y)? cursor = CursorPosition.Read() is { } point ? (point.X, point.Y) : null;
+                    (double X, double Y)? cursor = !hidden && CursorPosition.Read() is { } point ? (point.X, point.Y) : null;
                     if (world.ObserveCursor(cursor, middle, now))
                     {
                         simulation.Submit(new CursorApproached());
@@ -176,8 +249,9 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     intent = Pigeon.Core.IntentKind.Groom;
                     locomotion.Update(now);
                 }
-                else
+                else if (!quiet.IsQuiet)
                 {
+                    // В тишине локомоция уже остановлена на входе и плана не меняет (#92, ревью).
                     locomotion.Execute(state.Intent, state.IntentTarget, state.IntentStartedTick);
                     Report(locomotion.Update(now), simulation);
                     body = locomotion.Body;
@@ -295,6 +369,18 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         }
 
         return 0;
+    }
+
+    /// <summary>Смена тишины — в симуляцию и одной строкой в журнал хоста (#31).</summary>
+    private static void Announce(QuietMode quiet, PigeonSimulation simulation, HostLog log)
+    {
+        simulation.Submit(new QuietChanged(quiet.IsQuiet));
+        log.Info(quiet.Reason switch
+        {
+            QuietReason.Manual => "Тишина по просьбе: голубь затих и спрятался.",
+            QuietReason.Fullscreen => "Тишина: приложение во весь экран, голубь затих и спрятался.",
+            _ => "Тишина кончилась: голубь просыпается.",
+        });
     }
 
     /// <summary>Событие мыши над голубем — в жесты (ТЗ §11.8).</summary>
