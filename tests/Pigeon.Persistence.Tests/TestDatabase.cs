@@ -48,6 +48,23 @@ internal sealed class TestDatabase : IDisposable
         return Convert.ToString(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
     }
 
+    /// <summary>
+    /// Выполняет SQL над готовым файлом, не меняя его журнал: соединение без прагм, поэтому
+    /// резервная копия остаётся самостоятельным файлом в режиме DELETE, как её делает ротатор.
+    /// </summary>
+    public static void Execute(string databasePath, string sql)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Pooling = false,
+        }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
     /// <summary>Создаёт базу из SQL-фикстуры в каталоге <c>Fixtures</c>.</summary>
     public static void CreateFromFixture(string databasePath, string fixture)
     {
