@@ -346,6 +346,28 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         return ValueTask.FromResult(LoadPets(connection, null));
     }
 
+    /// <summary>
+    /// Идентификаторы питомцев, у которых есть снимки в базе, в порядке появления первого снимка
+    /// (от старшего к младшему). Нужно, чтобы подхватить питомца из базы до схемы v4, где таблицы
+    /// <c>pets</c> ещё не было (#112).
+    /// </summary>
+    public ValueTask<IReadOnlyList<PetId>> LoadSnapshotPetIdsAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var connection = SqliteConnections.Open(_databasePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT pet_id FROM snapshots GROUP BY pet_id ORDER BY MIN(id), pet_id;";
+        using var reader = command.ExecuteReader();
+        var ids = new List<PetId>();
+        while (reader.Read())
+        {
+            ids.Add(new PetId(Guid.Parse(reader.GetString(0), CultureInfo.InvariantCulture)));
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<PetId>>(ids);
+    }
+
     public ValueTask<long> GetLengthAsync(PetId petId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
