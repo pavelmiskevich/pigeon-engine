@@ -38,12 +38,58 @@ internal static class SqliteConnections
         }
     }
 
+    /// <summary>
+    /// Соединение только для чтения: файл нельзя ни испортить проверкой, ни создать заново на его
+    /// месте. Им проверяют резервные копии, которые должны оставаться самостоятельными файлами.
+    /// </summary>
+    public static SqliteConnection OpenReadOnly(string databasePath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(databasePath);
+
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString());
+        try
+        {
+            connection.Open();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
     public static void Execute(SqliteConnection connection, string sql, SqliteTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.Transaction = transaction;
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>Первый столбец всего результата как список строк: схема читается целиком, читатель не висит.</summary>
+    public static List<string> Strings(SqliteConnection connection, string sql, string? parameterName = null, string? parameterValue = null)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        if (parameterName is not null)
+        {
+            command.Parameters.AddWithValue(parameterName, parameterValue);
+        }
+
+        using var reader = command.ExecuteReader();
+        var values = new List<string>();
+        while (reader.Read())
+        {
+            values.Add(reader.GetString(0));
+        }
+
+        return values;
     }
 
     public static T Scalar<T>(SqliteConnection connection, string sql, SqliteTransaction? transaction = null)

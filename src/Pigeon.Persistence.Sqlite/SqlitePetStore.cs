@@ -17,6 +17,12 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     /// <summary>Сколько последних снимков хранится на питомца.</summary>
     public const int SnapshotsToKeep = 10;
 
+    /// <summary>
+    /// Спутниковые файлы базы: набор один и для карантина, и для восстановления, чтобы ни один
+    /// горячий журнал не пережил перенос файла (#111, #95).
+    /// </summary>
+    internal static readonly string[] Sidecars = ["-wal", "-shm", "-journal"];
+
     private readonly string _databasePath;
     private readonly TimeProvider _clock;
 
@@ -34,10 +40,13 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     /// <summary>
     /// Открывает базу, при необходимости создаёт её и применяет миграции (#17). Временные ошибки
     /// (<c>SQLITE_IOERR</c>, <c>SQLITE_BUSY</c> — например, сразу после аварии, пока система
-    /// освобождает файлы) повторяются с растущей паузой. Испорченная база откладывается рядом и
-    /// восстанавливается из последней резервной копии, если каталог копий задан; иначе —
-    /// <see cref="PetStoreCorruptedException"/>. Целостность проверяется <c>PRAGMA quick_check(1)</c>,
-    /// поэтому порча любой страницы, а не только заголовка, запускает восстановление (#110).
+    /// освобождает файлы) повторяются с растущей паузой. Испорченная база восстанавливается из
+    /// резервной копии, если каталог копий задан: пригодные перебираются от новой к старой,
+    /// проверяются и мигрируются в копии рядом с базой, и лишь тогда оригинал откладывается
+    /// рядом, а копия занимает её место (#95). Пригодной копии нет —
+    /// <see cref="PetStoreCorruptedException"/>, исходные файлы остаются на месте.
+    /// Целостность проверяется <c>PRAGMA quick_check(1)</c>, поэтому порча любой страницы,
+    /// а не только заголовка, запускает восстановление (#110).
     /// </summary>
     public static ValueTask<SqlitePetStore> OpenAsync(string databasePath, StoreOpenOptions options, CancellationToken cancellationToken = default) =>
         OpenAsync(databasePath, options, Task.Delay, cancellationToken);
@@ -68,30 +77,49 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         }
         catch (SqliteException corruption) when (TransientRetry.IsCorruption(corruption))
         {
-            var backup = options.BackupDirectory is { } directory
-                ? new SqliteBackupRotator(databasePath, directory).ListBackups().FirstOrDefault()
-                : null;
-            if (backup is null)
+            var candidates = options.BackupDirectory is { } directory
+                ? new SqliteBackupRotator(databasePath, directory).ListBackups()
+                : [];
+            Exception? rejected = null;
+            string? rejectedName = null;
+            var clock = options.Clock ?? TimeProvider.System;
+            foreach (var candidate in candidates)
             {
-                throw new PetStoreCorruptedException(
-                    $"База питомца «{databasePath}» испорчена (код SQLite {corruption.SqliteExtendedErrorCode}), резервной копии нет.",
-                    corruption);
+                (string Path, int Attempts, IReadOnlyList<int> Errors) prepared;
+                try
+                {
+                    // Блокировка свежей копии не даёт права откатиться на вчерашнюю.
+                    // У проверки и миграции один бюджет повторов и один отчёт.
+                    prepared = await TransientRetry.RunAsync(
+                        () => PrepareBackupAsync(candidate, databasePath, cancellationToken),
+                        options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (IsCandidateRejection(error))
+                {
+                    rejected = error;
+                    rejectedName = Path.GetFileName(candidate);
+                    continue;
+                }
+
+                // С этого момента копия пригодна. Ошибка установки относится к рабочему
+                // пути и должна дойти до хоста, даже если остались более старые копии.
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var quarantine = InstallBackup(databasePath, prepared.Path, clock);
+                    var report = new StoreOpenReport(prepared.Attempts, prepared.Errors, candidate, quarantine);
+                    return new SqlitePetStore(databasePath, report, clock);
+                }
+                finally
+                {
+                    RemoveStagingFiles(prepared.Path);
+                }
             }
 
-            var quarantine = Quarantine(databasePath, options.Clock ?? TimeProvider.System);
-            File.Copy(backup, databasePath);
-            try
-            {
-                var (_, attempts, errors) = await TransientRetry.RunAsync(Migrate, options.RetryBudget, delay, cancellationToken).ConfigureAwait(false);
-                return new SqlitePetStore(databasePath, new StoreOpenReport(attempts, errors, backup, quarantine), options.Clock ?? TimeProvider.System);
-            }
-            catch (SqliteException stillCorrupt) when (TransientRetry.IsCorruption(stillCorrupt))
-            {
-                // quick_check на копии — новый шаг: битый файл не должен уходить в хост как рабочий.
-                throw new PetStoreCorruptedException(
-                    $"Резервная копия «{backup}» тоже испорчена (код SQLite {stillCorrupt.SqliteExtendedErrorCode}), питомец не открыт.",
-                    stillCorrupt);
-            }
+            throw new PetStoreCorruptedException(
+                $"База питомца «{databasePath}» испорчена (код SQLite {corruption.SqliteExtendedErrorCode}), пригодной резервной копии нет" +
+                (rejected is null ? "." : $"; последняя отклонена: «{rejectedName}» — {rejected.Message}"),
+                rejected ?? corruption);
         }
     }
 
@@ -468,14 +496,135 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
     private static DateTimeOffset ParseTime(string text) =>
         new(DateTime.ParseExact(text, "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal), TimeSpan.Zero);
 
+    /// <summary>Готовит самостоятельный файл на том же томе. Рабочую базу не трогает.</summary>
+    private static async ValueTask<string> PrepareBackupAsync(string candidate, string databasePath, CancellationToken cancellationToken)
+    {
+        var staging = databasePath + ".restore-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var source = SqliteConnections.OpenReadOnly(candidate))
+            {
+                // Короткое ожидание внутри провайдера. Дальнейшими повторами управляет TransientRetry.
+                source.DefaultTimeout = 1;
+                ValidateBackup(source);
+                // SQLite копирует содержимое, включая зафиксированные страницы WAL, без
+                // атрибутов файла-источника. Даже из копии ReadOnly получаем доступный для записи файл.
+                using var destination = SqliteConnections.Open(staging);
+                source.BackupDatabase(destination);
+            }
+
+            await new SqliteSchemaMigrator(staging).MigrateAsync(cancellationToken).ConfigureAwait(false);
+            using var migrated = SqliteConnections.Open(staging);
+            ValidateBackup(migrated);
+            // До замены оригинала все изменения миграций должны попасть в основной файл.
+            if (SqliteConnections.Scalar<int>(migrated, "PRAGMA wal_checkpoint(TRUNCATE);") != 0)
+            {
+                throw new SqliteException("Журнал временной базы занят.", TransientRetry.Busy);
+            }
+
+            return staging;
+        }
+        catch
+        {
+            RemoveStagingFiles(staging);
+            throw;
+        }
+    }
+
+    private static void ValidateBackup(SqliteConnection connection)
+    {
+        var version = SqliteConnections.Scalar<int>(connection, "PRAGMA user_version;");
+        if (!HasExpectedSchema(connection, version, out var problem))
+        {
+            throw new InvalidDataException(problem);
+        }
+
+        var verdict = StoreIntegrity.Verdict(connection);
+        if (!string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"Копия не прошла проверку целостности: {verdict}");
+        }
+    }
+
+    private static bool HasExpectedSchema(SqliteConnection connection, int version, out string problem)
+    {
+        if (!SqliteSchemaMigrator.ExpectedColumns.TryGetValue(version, out var expected))
+        {
+            problem = $"версия схемы {version} неизвестна этому хосту (поддержаны 1…{SqliteSchemaMigrator.LatestVersion})";
+            return false;
+        }
+
+        var actual = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var table in SqliteConnections.Strings(connection, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';"))
+        {
+            actual[table] = [];
+        }
+
+        foreach (var table in actual.Keys)
+        {
+            foreach (var column in SqliteConnections.Strings(connection, "SELECT name FROM pragma_table_info($table);", "$table", table))
+            {
+                actual[table].Add(column);
+            }
+        }
+
+        foreach (var (table, expectedColumns) in expected)
+        {
+            if (!actual.TryGetValue(table, out var present))
+            {
+                problem = $"в базе версии {version} нет таблицы «{table}»";
+                return false;
+            }
+
+            if (expectedColumns.SetEquals(present))
+            {
+                continue;
+            }
+
+            var extra = string.Join("», «", present.Except(expectedColumns).Order());
+            var missing = string.Join("», «", expectedColumns.Except(present).Order());
+            problem = $"столбцы таблицы «{table}» не совпадают с версией {version}" +
+                (extra.Length > 0 ? $": лишние «{extra}»" : string.Empty) +
+                (missing.Length > 0 ? (extra.Length > 0 ? ", " : ": ") + $"недостающие «{missing}»" : string.Empty);
+            return false;
+        }
+
+        problem = string.Empty;
+        return true;
+    }
+
     /// <summary>
-    /// Откладывает испорченную базу и её журналы (<c>-wal</c>, <c>-shm</c>, <c>-journal</c>) рядом
-    /// под именем с временем по <paramref name="clock"/>; возвращает путь. При совпадении имени
-    /// берётся следующий суффикс: база не должна теряться на полпути (#111). Горячий
-    /// <c>-journal</c>, оставленный рядом, SQLite накатил бы поверх восстановленной копии.
+    /// Отказ кандидата: копия бита, чужая, не мигрируется или не хранит нужную структуру — пробуем
+    /// следующую, старше, а не прерываем весь перебор (#95, ревью). Временные ошибки SQLite отказом
+    /// не считаются (#110): их повторяет <see cref="TransientRetry"/>; отмена хоста — тоже не про
+    /// копию, её ждёт вызывающий код.
     /// </summary>
-    /// <remarks>internal — тесты проверяют набор переносимых файлов без порчи настоящей базы.</remarks>
-    internal static string Quarantine(string databasePath, TimeProvider clock)
+    internal static bool IsCandidateRejection(Exception error) =>
+        error is not OperationCanceledException &&
+        (error is not SqliteException sqlite || !TransientRetry.IsTransient(sqlite));
+
+    private static void RemoveStagingFiles(string path)
+    {
+        // У каждой попытки своё имя. Занятый временный файл не испортит следующую
+        // попытку, а ошибка его удаления не должна скрывать причину отказа.
+        foreach (var suffix in Sidecars.Prepend(string.Empty))
+        {
+            try
+            {
+                File.Delete(path + suffix);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Файл может оставаться заблокированным системой после закрытия SQLite.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Переносит журналы в карантин и заменяет базу одним вызовом с сохранением оригинала.
+    /// При ошибке возвращает уже перенесённые файлы на место (#95, #111).
+    /// </summary>
+    internal static string InstallBackup(string databasePath, string staging, TimeProvider clock)
     {
         var stamp = clock.GetUtcNow().UtcDateTime.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         var quarantine = databasePath + ".corrupt-" + stamp;
@@ -484,21 +633,51 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             quarantine = databasePath + ".corrupt-" + stamp + "-" + taken.ToString(CultureInfo.InvariantCulture);
         }
 
-        File.Move(databasePath, quarantine);
-        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+        var moved = new Stack<string>();
+        try
         {
-            if (File.Exists(databasePath + suffix))
+            foreach (var suffix in Sidecars)
             {
-                File.Move(databasePath + suffix, quarantine + suffix);
+                if (File.Exists(databasePath + suffix))
+                {
+                    File.Move(databasePath + suffix, quarantine + suffix);
+                    moved.Push(suffix);
+                }
             }
-        }
 
-        return quarantine;
+            File.Replace(staging, databasePath, quarantine);
+            return quarantine;
+        }
+        catch (Exception installationError)
+        {
+            // На Windows при частичном сбое замены оригинал уже может носить имя копии.
+            if (!File.Exists(databasePath) && File.Exists(quarantine))
+            {
+                moved.Push(string.Empty);
+            }
+
+            List<Exception> failures = [installationError];
+            foreach (var suffix in moved)
+            {
+                try
+                {
+                    File.Move(quarantine + suffix, databasePath + suffix);
+                }
+                catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
+                {
+                    failures.Add(rollbackError);
+                }
+            }
+
+            if (failures.Count > 1)
+            {
+                throw new IOException($"Не удалось полностью вернуть файлы из «{quarantine}».", new AggregateException(failures));
+            }
+
+            throw;
+        }
     }
 
     private static bool IsQuarantineTaken(string quarantine) =>
-        File.Exists(quarantine)
-        || File.Exists(quarantine + "-wal")
-        || File.Exists(quarantine + "-shm")
-        || File.Exists(quarantine + "-journal");
+        File.Exists(quarantine) || Sidecars.Any(suffix => File.Exists(quarantine + suffix));
 }

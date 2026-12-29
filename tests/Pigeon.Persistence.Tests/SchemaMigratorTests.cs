@@ -61,4 +61,59 @@ public sealed class SchemaMigratorTests
         await Assert.ThrowsAsync<NotSupportedException>(
             () => new SqliteSchemaMigrator(db.Path).MigrateAsync(TestContext.Current.CancellationToken).AsTask());
     }
+
+    [Fact]
+    public void ExpectedColumns_CoverEverySupportedVersion() =>
+        Assert.Equal(
+            Enumerable.Range(1, SqliteSchemaMigrator.LatestVersion).ToList(),
+            SqliteSchemaMigrator.ExpectedColumns.Keys.Order().ToList());
+
+    [Fact]
+    public void ExpectedColumns_MatchTheVersionOneFixture()
+    {
+        using var db = new TestDatabase();
+        TestDatabase.CreateFromFixture(db.Path, "schema-v1.sql");
+
+        AssertStructureMatches(db.Path, 1);
+    }
+
+    [Fact]
+    public void ExpectedColumns_MatchEveryMigrationStep()
+    {
+        using var db = new TestDatabase();
+        var version = 0;
+        foreach (var migration in SqliteSchemaMigrator.Migrations)
+        {
+            TestDatabase.Execute(db.Path, migration);
+            AssertStructureMatches(db.Path, ++version);
+        }
+    }
+
+    [Fact]
+    public async Task ExpectedColumns_MatchTheStructureAfterMigratingToTheLatestVersion()
+    {
+        using var db = new TestDatabase();
+        TestDatabase.CreateFromFixture(db.Path, "schema-v1.sql");
+        await new SqliteSchemaMigrator(db.Path).MigrateAsync(TestContext.Current.CancellationToken);
+
+        AssertStructureMatches(db.Path, SqliteSchemaMigrator.LatestVersion);
+    }
+
+    /// <summary>
+    /// Таблицы и столбцы базы на диске — ровно те, что обещаны для версии: проверка пригодности
+    /// резервных копий опирается на этот словарь, и он не имеет права разойтись с миграциями (#95).
+    /// </summary>
+    private static void AssertStructureMatches(string path, int version)
+    {
+        using var connection = SqliteConnections.OpenReadOnly(path);
+        var expected = SqliteSchemaMigrator.ExpectedColumns[version];
+        var tables = SqliteConnections.Strings(connection, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';").Order().ToList();
+
+        Assert.Equal(expected.Keys.Order().ToList(), tables);
+        foreach (var table in tables)
+        {
+            var columns = SqliteConnections.Strings(connection, "SELECT name FROM pragma_table_info($table);", "$table", table).Order().ToList();
+            Assert.Equal(expected[table].Order().ToList(), columns);
+        }
+    }
 }

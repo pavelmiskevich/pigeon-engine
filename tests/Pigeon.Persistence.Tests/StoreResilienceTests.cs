@@ -59,6 +59,31 @@ public sealed class StoreResilienceTests
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData(5)] // SQLITE_BUSY
+    [InlineData(6)] // SQLITE_LOCKED
+    [InlineData(10)] // SQLITE_IOERR
+    public void CandidateRejection_TransientSqliteError_IsNotRejectionOfTheCopy(int code)
+    {
+        // Временная ошибка — не приговор копии: иначе копия, которую секунду держал антивирус,
+        // выглядела бы испорченной, а хост потерял бы её из-за мимолётной блокировки (#110, #95).
+        Assert.False(SqlitePetStore.IsCandidateRejection(new SqliteException("database is locked", code)));
+    }
+
+    [Fact]
+    public void CandidateRejection_Cancellation_IsNotRejectionOfTheCopy() =>
+        Assert.False(SqlitePetStore.IsCandidateRejection(new OperationCanceledException()));
+
+    [Fact]
+    public void CandidateRejection_MigrationErrorAndForeignSchema_RejectTheCopy()
+    {
+        // duplicate column name — SQLITE_ERROR: копия не мигрируется, пробуем следующую (#95, ревью).
+        Assert.True(SqlitePetStore.IsCandidateRejection(new SqliteException("table pets already exists", 1)));
+        Assert.True(SqlitePetStore.IsCandidateRejection(new SqliteException("file is not a database", 26)));
+        Assert.True(SqlitePetStore.IsCandidateRejection(new InvalidDataException("в копии нет нужных таблиц")));
+        Assert.True(SqlitePetStore.IsCandidateRejection(new NotSupportedException("схема из будущей версии")));
+    }
+
     [Fact]
     public void Verdict_TransientLock_PropagatesTransientCodeWithoutCorruptionDisguise()
     {
@@ -215,6 +240,166 @@ public sealed class StoreResilienceTests
         Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
     }
 
+    private static async Task<(string Backups, string Fresh)> PrepareRestorationAsync(TestDatabase db)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        rotator.CreateBackup(Now.AddDays(-1));
+        var simulation = TestDatabase.RunSimulation(Seed, 300);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, token);
+        var fresh = rotator.CreateBackup(Now);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), token);
+        return (backups, fresh);
+    }
+
+    [Fact]
+    public async Task Restoration_LockedSidecar_PreservesOriginalAndAllowsAnotherOpen()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // На Unix открытый файл можно переименовать.
+        }
+
+        using var db = new TestDatabase();
+        var (backups, fresh) = await PrepareRestorationAsync(db);
+        var token = TestContext.Current.CancellationToken;
+        var original = await File.ReadAllBytesAsync(db.Path, token);
+        var options = new StoreOpenOptions(backups);
+        using (File.Open(db.Path + "-shm", FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite))
+        {
+            var error = await Assert.ThrowsAnyAsync<IOException>(async () =>
+                await SqlitePetStore.OpenAsync(db.Path, options, token));
+
+            Assert.True(File.Exists(db.Path));
+            Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, token));
+            Assert.IsNotType<PetStoreCorruptedException>(error);
+            Assert.Empty(Directory.GetFiles(db.Directory, "*.corrupt-*"));
+        }
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, options, token);
+        Assert.Equal(fresh, restored.OpenReport.RestoredFrom);
+        Assert.Equal(300, (await restored.LoadLatestAsync(Pet, token))!.Tick);
+    }
+
+    [Fact]
+    public async Task Restoration_LegacyBackup_InstallsMigratedDataInWalMode()
+    {
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        TestDatabase.CreateFromFixture(db.Path, "schema-v1.sql");
+        var backups = Path.Combine(db.Directory, "backups");
+        var backup = new SqliteBackupRotator(db.Path, backups).CreateBackup(Now);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), token);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), token);
+
+        Assert.Equal(backup, restored.OpenReport.RestoredFrom);
+        // Проверяем до первого запроса хранилища, который сам включает WAL.
+        Assert.Equal("wal", TestDatabase.Query(db.Path, "PRAGMA journal_mode;"));
+        Assert.Equal("2", TestDatabase.Query(db.Path, "SELECT max(journal_length) FROM snapshots;"));
+        Assert.Equal("1", TestDatabase.Query(backup, "PRAGMA user_version;"));
+        Assert.Empty(Directory.GetFiles(db.Directory, "*.restore*"));
+    }
+
+    [Fact]
+    public async Task Restoration_ReadOnlyBackup_RestoresLatestWithoutChangingSource()
+    {
+        using var db = new TestDatabase();
+        var (backups, fresh) = await PrepareRestorationAsync(db);
+        var token = TestContext.Current.CancellationToken;
+        var attributes = File.GetAttributes(fresh);
+        File.SetAttributes(fresh, attributes | FileAttributes.ReadOnly);
+        try
+        {
+            var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), token);
+            Assert.Equal(fresh, restored.OpenReport.RestoredFrom);
+            Assert.Equal(300, (await restored.LoadLatestAsync(Pet, token))!.Tick);
+            Assert.True(new FileInfo(fresh).IsReadOnly);
+            Assert.False(new FileInfo(db.Path).IsReadOnly);
+            Assert.Empty(Directory.GetFiles(db.Directory, "*.restore*"));
+        }
+        finally
+        {
+            File.SetAttributes(fresh, attributes);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Restoration_BusyFreshBackup_NeverSilentlyRestoresOlderData(bool allowRetry)
+    {
+        using var db = new TestDatabase();
+        var (backups, fresh) = await PrepareRestorationAsync(db);
+        var token = TestContext.Current.CancellationToken;
+        using var blocker = OpenPlainConnection(fresh);
+        using var command = blocker.CreateCommand();
+        command.CommandText = "BEGIN EXCLUSIVE;";
+        command.ExecuteNonQuery();
+
+        if (!allowRetry)
+        {
+            var error = await Assert.ThrowsAsync<SqliteException>(async () =>
+                await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups, TimeSpan.Zero), token));
+            Assert.True(TransientRetry.IsTransient(error));
+            Assert.Equal(new string('x', 8192), await File.ReadAllTextAsync(db.Path, token));
+            Assert.Empty(Directory.GetFiles(db.Directory, "*.corrupt-*"));
+            return;
+        }
+
+        // Снимаем блокировку при первом повторе, без гонки с таймером.
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups),
+            (_, _) => { blocker.Close(); return Task.CompletedTask; }, token);
+
+        Assert.Equal(fresh, restored.OpenReport.RestoredFrom);
+        Assert.Equal(2, restored.OpenReport.Attempts);
+        Assert.Equal(TransientRetry.Busy, Assert.Single(restored.OpenReport.TransientErrors) & 0xff);
+        Assert.Equal(300, (await restored.LoadLatestAsync(Pet, token))!.Tick);
+    }
+
+    [Fact]
+    public async Task Restoration_SkipsTheFreshBackupWithADamagedHeaderAndTakesTheUsableOne()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var older = rotator.CreateBackup(Now.AddDays(-1));
+        var fresher = rotator.CreateBackup(Now);
+        await WriteOverAsync(fresher, "это не база данных", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(older, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+        Assert.True(File.Exists(fresher), "отброшенная копия остаётся в каталоге копий");
+    }
+
+    [Fact]
+    public async Task Restoration_SkipsTheEmptyBackupAndTakesTheUsableOne()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var older = rotator.CreateBackup(Now.AddDays(-1));
+        var fresher = rotator.CreateBackup(Now);
+        await File.WriteAllBytesAsync(fresher, [], TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(older, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+    }
+
     [Fact]
     public async Task DamagedDataPagesWithoutBackups_AreAClearError()
     {
@@ -229,6 +414,201 @@ public sealed class StoreResilienceTests
 
         Assert.Contains(db.Path, error.Message, StringComparison.Ordinal);
         Assert.IsType<SqliteException>(error.InnerException);
+    }
+
+    [Fact]
+    public async Task Restoration_WithoutASingleUsableBackup_KeepsTheOriginalAndEveryCopy()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var before = new[] { rotator.CreateBackup(Now.AddDays(-1)), rotator.CreateBackup(Now) };
+        foreach (var copy in before)
+        {
+            await File.WriteAllBytesAsync(copy, [], TestContext.Current.CancellationToken);
+        }
+
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
+            await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
+
+        Assert.True(File.Exists(db.Path), "испорченная база остаётся на месте — её можно починить вручную");
+        Assert.Equal(before.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
+    }
+
+    [Fact]
+    public async Task Restoration_SkipsTheFreshBackupWithDamagedDataPagesAndTakesTheUsableOne()
+    {
+        // Заголовок свежей копии цел, страницы данных битые: кандидат обязан отвалиться ещё до
+        // карантина и установки, а на место базы встать должна старшая исправная копия (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var older = rotator.CreateBackup(Now.AddDays(-1));
+        var fresher = rotator.CreateBackup(Now);
+        TestDatabase.DamageDataPages(fresher);
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(older, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+        Assert.True(File.Exists(fresher), "отброшенная копия остаётся в каталоге копий");
+    }
+
+    [Fact]
+    public async Task Restoration_WhenEveryBackupHasDamagedDataPages_KeepsTheOriginalInPlace()
+    {
+        // Все копии с целым заголовком, но битыми страницами данных: ни одна не пригодна,
+        // поэтому оригинал обязан остаться на своём пути — перебор не имеет права ни карантинить
+        // его, ни ставить на место базы непроверенного кандидата (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var copies = new[] { rotator.CreateBackup(Now.AddDays(-1)), rotator.CreateBackup(Now) };
+        foreach (var copy in copies)
+        {
+            TestDatabase.DamageDataPages(copy);
+        }
+
+        TestDatabase.DamageDataPages(db.Path);
+        var original = await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
+            await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
+
+        Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken));
+        Assert.Empty(Directory.EnumerateFiles(db.Directory, "*.corrupt-*"));
+        Assert.Equal(copies.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
+    }
+
+    [Fact]
+    public async Task Restoration_SkipsTheFreshBackupWithoutTheSnapshotTableAndTakesTheUsableOne()
+    {
+        // Копия с целым заголовком, но без таблицы снимков: версия схемы на месте, quick_check — ok,
+        // миграция ничего не делает. Пригодность решает структура схемы, иначе хранилище встанет
+        // на копию, где читать нечего, и потеряет снимок (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var older = rotator.CreateBackup(Now.AddDays(-1));
+        var fresher = rotator.CreateBackup(Now);
+        TestDatabase.Execute(fresher, "DROP TABLE snapshots;");
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(older, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+        Assert.True(File.Exists(fresher), "отброшенная копия остаётся в каталоге копий");
+    }
+
+    [Fact]
+    public async Task Restoration_SkipsTheBackupThatFailsToMigrateAndTakesTheUsableOne()
+    {
+        // Свежая копия помечена версией 3 при структуре 4 и с уже существующей таблицей pets:
+        // проверку пригодности она проходит, но миграция v3→v4 падает на «table pets already
+        // exists». Это отказ кандидата, а не конец перебора — обязана встать старшая копия (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var older = rotator.CreateBackup(Now.AddDays(-1));
+        var fresher = rotator.CreateBackup(Now);
+        TestDatabase.Execute(fresher, "PRAGMA user_version = 3; ALTER TABLE snapshots DROP COLUMN saved_at;");
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+
+        var restored = await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken);
+
+        Assert.Equal(older, restored.OpenReport.RestoredFrom);
+        Assert.Equal(simulation.Tick, (await restored.LoadLatestAsync(Pet, TestContext.Current.CancellationToken))!.Tick);
+        Assert.True(File.Exists(fresher), "отброшенная копия остаётся в каталоге копий");
+    }
+
+    [Fact]
+    public async Task Restoration_WhenNoBackupHasTheStoredSchema_KeepsTheOriginalInPlace()
+    {
+        // Все копии без таблицы снимков: ни одна не годится ещё до постановки, поэтому оригинал
+        // обязан остаться на своём пути, копии — в своём каталоге, а карантин — не появиться (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var copies = new[] { rotator.CreateBackup(Now.AddDays(-1)), rotator.CreateBackup(Now) };
+        foreach (var copy in copies)
+        {
+            TestDatabase.Execute(copy, "DROP TABLE snapshots;");
+        }
+
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+        var original = await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken);
+
+        var error = await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
+            await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
+
+        Assert.Contains("пригодной резервной копии нет", error.Message);
+        Assert.Contains(Path.GetFileName(copies[0]), error.Message);
+        Assert.Contains("snapshots", error.Message);
+        Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken));
+        Assert.Empty(Directory.EnumerateFiles(db.Directory, "*.corrupt-*"));
+        Assert.Equal(copies.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
+    }
+
+    [Fact]
+    public async Task Restoration_WhenNoBackupMigrates_KeepsTheOriginalInPlace()
+    {
+        // Все копии проходят проверку пригодности, но не мигрируются (версия 3 при структуре 4
+        // и занятом имени pets): перебор обязан дойти до конца и честно отказать последней
+        // причиной, не трогая ни оригинал, ни копии (#95, ревью).
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(Seed, 1200);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups);
+        var copies = new[] { rotator.CreateBackup(Now.AddDays(-1)), rotator.CreateBackup(Now) };
+        foreach (var copy in copies)
+        {
+            TestDatabase.Execute(copy, "PRAGMA user_version = 3; ALTER TABLE snapshots DROP COLUMN saved_at;");
+        }
+
+        await File.WriteAllTextAsync(db.Path, new string('x', 8192), TestContext.Current.CancellationToken);
+        var original = await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken);
+
+        var error = await Assert.ThrowsAsync<PetStoreCorruptedException>(async () =>
+            await SqlitePetStore.OpenAsync(db.Path, new StoreOpenOptions(backups), TestContext.Current.CancellationToken));
+
+        Assert.Contains("последняя отклонена", error.Message);
+        var inner = Assert.IsType<SqliteException>(error.InnerException);
+        Assert.Equal(1, inner.SqliteErrorCode);
+        Assert.False(TransientRetry.IsTransient(inner), "ошибка миграции не временная: перебор её не повторяет");
+        Assert.Equal(original, await File.ReadAllBytesAsync(db.Path, TestContext.Current.CancellationToken));
+        Assert.Empty(Directory.EnumerateFiles(db.Directory, "*.corrupt-*"));
+        Assert.Equal(copies.Order().ToList(), Directory.EnumerateFiles(backups).Order().ToList());
+    }
+
+    /// <summary>Затирает начало файла произвольным текстом: заголовок SQLite больше не читается.</summary>
+    private static async Task WriteOverAsync(string path, string text, CancellationToken cancellationToken)
+    {
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
+        await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(text), cancellationToken);
     }
 
     [Fact]
@@ -289,7 +669,47 @@ public sealed class StoreResilienceTests
     private static readonly string[] Sidecars = ["-wal", "-shm", "-journal"];
 
     [Fact]
-    public void Quarantine_CarriesAwayEverySidecarFileAndFreesTheDatabasePath()
+    public void Quarantine_FailureAfterMovingWal_RollsBackAllMovedFiles()
+    {
+        using var db = new TestDatabase();
+        File.WriteAllText(db.Path, "original");
+        File.WriteAllText(db.Path + "-wal", "wal");
+        File.WriteAllText(db.Path + "-shm", "shm");
+        // ОС не может перенести файл поверх каталога, даже если он пуст.
+        Directory.CreateDirectory(db.Path + ".corrupt-20261120-080000-shm");
+
+        var staging = db.Path + ".restore";
+        File.WriteAllText(staging, "replacement");
+        Assert.ThrowsAny<IOException>(() => SqlitePetStore.InstallBackup(db.Path, staging, new FixedClock(Now)));
+
+        Assert.Equal("original", File.ReadAllText(db.Path));
+        Assert.Equal("wal", File.ReadAllText(db.Path + "-wal"));
+        Assert.Equal("shm", File.ReadAllText(db.Path + "-shm"));
+        Assert.Empty(Directory.GetFiles(db.Directory, "*.corrupt-*"));
+    }
+
+    [Fact]
+    public void Installation_MissingReplacement_ReturnsAllSidecars()
+    {
+        using var db = new TestDatabase();
+        File.WriteAllText(db.Path, "original");
+        foreach (var suffix in Sidecars)
+        {
+            File.WriteAllText(db.Path + suffix, suffix);
+        }
+
+        Assert.ThrowsAny<IOException>(() =>
+            SqlitePetStore.InstallBackup(db.Path, db.Path + ".missing", new FixedClock(Now)));
+
+        Assert.Equal("original", File.ReadAllText(db.Path));
+        foreach (var suffix in Sidecars)
+        {
+            Assert.Equal(suffix, File.ReadAllText(db.Path + suffix));
+        }
+    }
+
+    [Fact]
+    public void Installation_KeepsOriginalAndEverySidecarTogether()
     {
         using var db = new TestDatabase();
         File.WriteAllText(db.Path, new string('x', 8192));
@@ -298,10 +718,13 @@ public sealed class StoreResilienceTests
             File.WriteAllText(db.Path + suffix, "isporchennye dannye");
         }
 
-        var quarantine = SqlitePetStore.Quarantine(db.Path, new FixedClock(Now));
+        var staging = db.Path + ".restore";
+        File.WriteAllText(staging, "replacement");
+        var quarantine = SqlitePetStore.InstallBackup(db.Path, staging, new FixedClock(Now));
 
         Assert.Equal(db.Path + ".corrupt-20261120-080000", quarantine);
-        Assert.False(File.Exists(db.Path), "путь базы освобождён — на него встаёт резервная копия");
+        Assert.Equal("replacement", File.ReadAllText(db.Path));
+        Assert.Equal(new string('x', 8192), File.ReadAllText(quarantine));
         foreach (var suffix in Sidecars)
         {
             Assert.False(File.Exists(db.Path + suffix), $"{suffix} не должен остаться рядом с восстановленной базой");

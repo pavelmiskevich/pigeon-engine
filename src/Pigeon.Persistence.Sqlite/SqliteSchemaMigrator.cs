@@ -8,8 +8,18 @@ namespace Pigeon.Persistence.Sqlite;
 /// </summary>
 public sealed class SqliteSchemaMigrator : ISchemaMigrator
 {
+    /// <summary>
+    /// Структура схемы по версиям: таблицы и их столбцы, которые дают миграции до этой версии.
+    /// Нужна проверке резервных копий: <c>PRAGMA quick_check</c> проходит и у базы с целым
+    /// заголовком, но без таблиц, поэтому пригодность решает структура, а не только версия (#95).
+    /// Каждое новое поколение миграций обязано добавить сюда свою запись — иначе копии с ним
+    /// не пройдут проверку пригодности, а тест структуры в SchemaMigratorTests это заметит.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<int, IReadOnlyDictionary<string, IReadOnlySet<string>>> ExpectedColumns =
+        BuildExpectedColumns();
+
     /// <summary>Миграции по порядку: индекс + 1 = версия схемы после миграции.</summary>
-    private static readonly string[] Migrations =
+    internal static IReadOnlyList<string> Migrations { get; } =
     [
         // v1: снимки и журнал входов.
         """
@@ -66,7 +76,7 @@ public sealed class SqliteSchemaMigrator : ISchemaMigrator
         _databasePath = databasePath;
     }
 
-    public static int LatestVersion => Migrations.Length;
+    public static int LatestVersion => Migrations.Count;
 
     public int CurrentVersion => LatestVersion;
 
@@ -106,5 +116,53 @@ public sealed class SqliteSchemaMigrator : ISchemaMigrator
             SqliteConnections.Execute(connection, $"PRAGMA user_version = {version + 1};", transaction);
             transaction.Commit();
         }
+    }
+
+    /// <summary>Структура по версиям: каждое поколение строится из предыдущего добавлением тех же столбцов, что в миграции.</summary>
+    private static IReadOnlyDictionary<int, IReadOnlyDictionary<string, IReadOnlySet<string>>> BuildExpectedColumns()
+    {
+        var v1 = new Dictionary<string, IReadOnlySet<string>>
+        {
+            ["snapshots"] = ColumnsOf("id", "pet_id", "tick", "format_version", "payload"),
+            ["journal"] = ColumnsOf("pet_id", "position", "tick", "type"),
+        };
+        var v2 = ExtendedWith(v1, ("snapshots", ["journal_length"]));
+        var v3 = ExtendedWith(v2, ("journal", ["payload"]));
+        var v4 = ExtendedWith(v3, ("pets", ["id", "name", "born_at", "seed", "plumage", "schema_version"]), ("snapshots", ["saved_at"]));
+
+        return new Dictionary<int, IReadOnlyDictionary<string, IReadOnlySet<string>>>
+        {
+            [1] = v1,
+            [2] = v2,
+            [3] = v3,
+            [4] = v4,
+        };
+    }
+
+    private static IReadOnlySet<string> ColumnsOf(params string[] names) => new HashSet<string>(names, StringComparer.Ordinal);
+
+    private static IReadOnlyDictionary<string, IReadOnlySet<string>> ExtendedWith(
+        IReadOnlyDictionary<string, IReadOnlySet<string>> from,
+        params (string Table, string[] Added)[] additions)
+    {
+        var result = from.ToDictionary(entry => entry.Key, entry => (IReadOnlySet<string>)new HashSet<string>(entry.Value, StringComparer.Ordinal));
+        foreach (var (table, added) in additions)
+        {
+            if (!result.TryGetValue(table, out var existing))
+            {
+                result[table] = ColumnsOf(added);
+                continue;
+            }
+
+            var merged = new HashSet<string>(existing, StringComparer.Ordinal);
+            foreach (var name in added)
+            {
+                merged.Add(name);
+            }
+
+            result[table] = merged;
+        }
+
+        return result;
     }
 }

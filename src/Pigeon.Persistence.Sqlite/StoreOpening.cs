@@ -5,7 +5,8 @@ namespace Pigeon.Persistence.Sqlite;
 /// <summary>Как открывать базу питомца (#17).</summary>
 /// <param name="BackupDirectory">
 /// Каталог резервных копий <see cref="SqliteBackupRotator"/>: если база испорчена, она
-/// откладывается рядом, а на её место встаёт последняя копия. <c>null</c> — не восстанавливать.
+/// откладывается рядом, а на её место встаёт первая пригодная копия от новой к старой.
+/// <c>null</c> — не восстанавливать.
 /// </param>
 /// <param name="RetryFor">Сколько всего ждать, пока временная ошибка открытия пройдёт.</param>
 /// <param name="Clock">Настенные часы для времени сохранения снимка; по умолчанию — системные.</param>
@@ -33,7 +34,7 @@ public sealed class PetStoreCorruptedException(string message, Exception inner) 
 /// <summary>Повтор открытия при временных ошибках SQLite (#17).</summary>
 internal static class TransientRetry
 {
-    private const int Busy = 5;
+    internal const int Busy = 5;
     private const int Locked = 6;
     private const int IoError = 10;
     internal const int Corrupt = 11;
