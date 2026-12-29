@@ -299,6 +299,11 @@ public sealed class PigeonSimulation
         long previousTick = 0;
         foreach (var entry in journal)
         {
+            if (entry.Event is null)
+            {
+                throw new ArgumentException($"Запись журнала для тика {entry.Tick} не содержит события.", nameof(journal));
+            }
+
             if (entry.Tick < previousTick || entry.Tick < 1)
             {
                 throw new ArgumentException($"Журнал не упорядочен по тикам: запись для тика {entry.Tick}.", nameof(journal));
@@ -329,15 +334,22 @@ public sealed class PigeonSimulation
         ArgumentOutOfRangeException.ThrowIfLessThan(untilTick, snapshot.Tick);
 
         var simulation = Restore(snapshot with { Pending = [] }, behavior);
-        var previousTick = snapshot.Tick + 1;
+        var previousTick = snapshot.Tick;
+        var hasPrevious = false;
         foreach (var entry in tail)
         {
-            if (entry.Tick < previousTick)
+            if (entry.Event is null)
+            {
+                throw new ArgumentException($"Запись хвоста журнала для тика {entry.Tick} не содержит события.", nameof(tail));
+            }
+
+            if (entry.Tick <= snapshot.Tick || (hasPrevious && entry.Tick < previousTick))
             {
                 throw new ArgumentException($"Хвост журнала не продолжает снимок тика {snapshot.Tick}: запись для тика {entry.Tick}.", nameof(tail));
             }
 
             previousTick = entry.Tick;
+            hasPrevious = true;
             simulation._pending.Enqueue(entry);
         }
 

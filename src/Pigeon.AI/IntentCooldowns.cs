@@ -23,6 +23,8 @@ public sealed class IntentCooldowns
                 throw new ArgumentException($"Неизвестное намерение в кулдаунах: {(int)intent}.", nameof(entries));
             }
 
+            ArgumentOutOfRangeException.ThrowIfNegative(until, nameof(entries));
+
             if (!cooldowns._until.TryAdd(intent, until))
             {
                 throw new ArgumentException($"Кулдаун {intent} записан дважды.", nameof(entries));
