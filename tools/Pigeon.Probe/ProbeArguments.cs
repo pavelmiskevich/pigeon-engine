@@ -39,6 +39,13 @@ internal static class ProbeArguments
             }
         }
 
+        if (json && world)
+        {
+            options = null;
+            error = "флаги --json и --world несовместимы: режим --world выводит только текстовый отчёт";
+            return false;
+        }
+
         options = new ProbeOptions(json, x11, world);
         error = null;
         return true;

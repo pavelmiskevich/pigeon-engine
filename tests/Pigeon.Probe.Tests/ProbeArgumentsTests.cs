@@ -77,4 +77,35 @@ public sealed class ProbeArgumentsTests
             Assert.Contains(flag, error, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void JsonAndWorld_AreRejected()
+    {
+        Assert.False(ProbeArguments.TryParse(["--json", "--world"], out var options, out var error));
+
+        Assert.Null(options);
+        Assert.Contains("--json", error, StringComparison.Ordinal);
+        Assert.Contains("--world", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldAndJson_InReverseOrder_AreRejected()
+    {
+        Assert.False(ProbeArguments.TryParse(["--world", "--json"], out var options, out var error));
+
+        Assert.Null(options);
+        Assert.Contains("--json", error, StringComparison.Ordinal);
+        Assert.Contains("--world", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void JsonAndX11_AreAccepted()
+    {
+        Assert.True(ProbeArguments.TryParse(["--json", "--x11"], out var options, out var error));
+
+        Assert.Null(error);
+        Assert.True(options!.Json);
+        Assert.True(options.X11);
+        Assert.False(options.World);
+    }
 }
