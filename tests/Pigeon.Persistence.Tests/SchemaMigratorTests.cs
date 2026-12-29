@@ -78,6 +78,18 @@ public sealed class SchemaMigratorTests
     }
 
     [Fact]
+    public void ExpectedColumns_MatchEveryMigrationStep()
+    {
+        using var db = new TestDatabase();
+        var version = 0;
+        foreach (var migration in SqliteSchemaMigrator.Migrations)
+        {
+            TestDatabase.Execute(db.Path, migration);
+            AssertStructureMatches(db.Path, ++version);
+        }
+    }
+
+    [Fact]
     public async Task ExpectedColumns_MatchTheStructureAfterMigratingToTheLatestVersion()
     {
         using var db = new TestDatabase();

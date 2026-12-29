@@ -34,7 +34,7 @@ public sealed class PetStoreCorruptedException(string message, Exception inner) 
 /// <summary>Повтор открытия при временных ошибках SQLite (#17).</summary>
 internal static class TransientRetry
 {
-    private const int Busy = 5;
+    internal const int Busy = 5;
     private const int Locked = 6;
     private const int IoError = 10;
     internal const int Corrupt = 11;

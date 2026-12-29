@@ -19,7 +19,7 @@ public sealed class SqliteSchemaMigrator : ISchemaMigrator
         BuildExpectedColumns();
 
     /// <summary>Миграции по порядку: индекс + 1 = версия схемы после миграции.</summary>
-    private static readonly string[] Migrations =
+    internal static IReadOnlyList<string> Migrations { get; } =
     [
         // v1: снимки и журнал входов.
         """
@@ -76,7 +76,7 @@ public sealed class SqliteSchemaMigrator : ISchemaMigrator
         _databasePath = databasePath;
     }
 
-    public static int LatestVersion => Migrations.Length;
+    public static int LatestVersion => Migrations.Count;
 
     public int CurrentVersion => LatestVersion;
 
