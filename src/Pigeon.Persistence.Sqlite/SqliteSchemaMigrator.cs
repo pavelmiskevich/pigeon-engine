@@ -84,7 +84,13 @@ public sealed class SqliteSchemaMigrator : ISchemaMigrator
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var connection = SqliteConnections.Open(_databasePath);
+        if (!File.Exists(_databasePath))
+        {
+            return ValueTask.FromResult(0);
+        }
+
+        using var connection = SqliteConnections.OpenReadOnly(_databasePath);
+        SqliteConnections.Execute(connection, "PRAGMA busy_timeout = 5000;");
         return ValueTask.FromResult(SqliteConnections.Scalar<int>(connection, "PRAGMA user_version;"));
     }
 
@@ -100,6 +106,11 @@ public sealed class SqliteSchemaMigrator : ISchemaMigrator
             // ту же базу одновременно, не применит ту же миграцию второй раз (#61).
             using var transaction = connection.BeginTransaction(deferred: false);
             var version = SqliteConnections.Scalar<int>(connection, "PRAGMA user_version;", transaction);
+            if (version < 0)
+            {
+                throw new InvalidDataException($"Некорректная версия схемы базы данных: {version}.");
+            }
+
             if (version > LatestVersion)
             {
                 throw new NotSupportedException(

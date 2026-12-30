@@ -81,7 +81,6 @@ internal sealed class PetSession
         var now = clock.GetUtcNow();
         _lastSave = now;
         _lastBackupCheck = now;
-        StartBackupCheck(now);
     }
 
     public PetIdentity Identity { get; }
@@ -131,6 +130,8 @@ internal sealed class PetSession
 
             var session = new PetSession(store, backups, born, new PigeonSimulation(seed, SimulationOptions.Desktop), null, log, clock, options);
             session.SaveNow();
+            // Ждём первый снимок, чтобы суточная копия при первом запуске не оказалась с 0 снимков (#121).
+            session.StartBackupCheck(now, session.FlushAsync());
             return session;
         }
 
@@ -142,6 +143,7 @@ internal sealed class PetSession
             log.Warn("У голубя нет ни одного снимка — он начинает жизнь с рождения.");
             var fresh = new PetSession(store, backups, identity, new PigeonSimulation(identity.Seed, SimulationOptions.Desktop), null, log, clock, options);
             fresh.SaveNow();
+            fresh.StartBackupCheck(now, fresh.FlushAsync());
             return fresh;
         }
 
@@ -162,7 +164,9 @@ internal sealed class PetSession
         log.Info(absence is { } away
             ? $"Голубь восстановлен: тик {snapshot.Tick}, приложение не работало {Describe(away)}."
             : $"Голубь восстановлен: тик {snapshot.Tick}.");
-        return new PetSession(store, backups, identity, simulation, absence, log, clock, options);
+        var restored = new PetSession(store, backups, identity, simulation, absence, log, clock, options);
+        restored.StartBackupCheck(now);
+        return restored;
     }
 
     /// <summary>
@@ -224,9 +228,10 @@ internal sealed class PetSession
         }
 
         _closed = true;
+        var disposeTask = _writer.DisposeAsync().AsTask();
         try
         {
-            await _writer.DisposeAsync().AsTask().WaitAsync(_options.CloseTimeout).ConfigureAwait(false);
+            await disposeTask.WaitAsync(_options.CloseTimeout).ConfigureAwait(false);
             if (saveFinal)
             {
                 _log.Info($"Голубь сохранён: тик {Simulation.Tick}.");
@@ -234,6 +239,7 @@ internal sealed class PetSession
         }
         catch (TimeoutException)
         {
+            ObserveLater(disposeTask, "Отложенное завершение фоновой записи завершилось с ошибкой.");
             _log.Error($"Последнее сохранение не успело за {_options.CloseTimeout.TotalSeconds:0} с.");
         }
         catch (InvalidOperationException error)
@@ -247,9 +253,23 @@ internal sealed class PetSession
         }
         catch (TimeoutException)
         {
+            ObserveLater(_backup, "Отложенная резервная копия завершилась с ошибкой.");
             _log.Warn("Резервная копия не успела завершиться до выхода.");
         }
+#pragma warning disable CA1031 // Сбой резервного копирования не должен ронять выход из сессии (#121).
+        catch (Exception error) when (FaultBoundary.Recoverable(error))
+#pragma warning restore CA1031
+        {
+            _log.Warn("Резервная копия завершилась с ошибкой.", error);
+        }
     }
+
+    private void ObserveLater(Task task, string message) =>
+        _ = task.ContinueWith(
+            faulted => _log.Warn(message, faulted.Exception?.GetBaseException()),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
     /// <summary>
     /// Новые записи хроники — в журнал хоста и сразу на диск (#33): события редкие, а после аварии
@@ -312,23 +332,28 @@ internal sealed class PetSession
         }
     }
 
-    private void StartBackupCheck(DateTimeOffset now)
+    private void StartBackupCheck(DateTimeOffset now, Task? waitFor = null)
     {
         if (!_backup.IsCompleted)
         {
             return;
         }
 
-        _backup = Task.Run(() =>
+        _backup = Task.Run(async () =>
         {
             try
             {
+                if (waitFor is not null)
+                {
+                    await waitFor.ConfigureAwait(false);
+                }
+
                 if (_rotator.BackupIfDue(now) is not null)
                 {
                     _log.Info("Сделана суточная резервная копия базы.");
                 }
             }
-            catch (Exception error) when (error is IOException or SqliteException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or SqliteException or UnauthorizedAccessException or InvalidOperationException)
             {
                 _log.Warn("Резервная копия базы не сделана.", error);
             }

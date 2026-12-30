@@ -47,10 +47,12 @@ public sealed class SqliteBackupRotator
     public string? BackupIfDue(DateTimeOffset now)
     {
         var today = now.UtcDateTime.Date;
-        var latest = ListBackups().FirstOrDefault();
-        if (latest is not null && TryParseTimestamp(latest, out var latestTime) && latestTime.Date >= today)
+        foreach (var existing in ListBackups())
         {
-            return null;
+            if (TryParseTimestamp(existing, out var existingTime) && existingTime.Date == today)
+            {
+                return null;
+            }
         }
 
         return CreateBackup(now);
@@ -103,39 +105,82 @@ public sealed class SqliteBackupRotator
         }
         finally
         {
-            File.Delete(temporary);
+            DeleteWithSidecars(temporary);
         }
 
-        Prune();
+        Prune(path);
         return path;
     }
 
     private static SqliteConnection OpenReadOnly(string databasePath)
     {
+        SqliteConnection? connection = null;
         try
         {
-            return SqliteConnections.OpenReadOnly(databasePath);
+            connection = SqliteConnections.OpenReadOnly(databasePath);
+            SqliteConnections.Execute(connection, "PRAGMA busy_timeout = 5000;");
+            return connection;
         }
         catch (SqliteException e)
         {
+            connection?.Dispose();
             throw new IOException($"Базу «{databasePath}» не открыть для копирования: {e.Message}", e);
         }
     }
 
-    /// <summary>Временные файлы прошлых копий, оборванных аварией.</summary>
+    /// <summary>Временные файлы прошлых копий, оборванных аварией (включая WAL-спутники).</summary>
     private void RemoveLeftovers()
     {
-        foreach (var leftover in Directory.EnumerateFiles(_backupDirectory, FilePrefix + "*" + FileExtension + ".tmp"))
+        foreach (var leftover in Directory.EnumerateFiles(_backupDirectory, FilePrefix + "*" + FileExtension + ".tmp*"))
         {
-            File.Delete(leftover);
+            if (leftover.EndsWith(".tmp", StringComparison.Ordinal)
+                || leftover.EndsWith(".tmp-wal", StringComparison.Ordinal)
+                || leftover.EndsWith(".tmp-shm", StringComparison.Ordinal)
+                || leftover.EndsWith(".tmp-journal", StringComparison.Ordinal))
+            {
+                TryDelete(leftover);
+            }
         }
     }
 
-    private void Prune()
+    private void Prune(string protectedPath)
     {
-        foreach (var stale in ListBackups().Skip(Keep))
+        var protectedName = Path.GetFileName(protectedPath);
+        var keptOthers = 0;
+        foreach (var candidate in ListBackups())
         {
-            File.Delete(stale);
+            if (string.Equals(Path.GetFileName(candidate), protectedName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (keptOthers < Keep - 1)
+            {
+                keptOthers++;
+                continue;
+            }
+
+            TryDelete(candidate);
+        }
+    }
+
+    private static void DeleteWithSidecars(string path)
+    {
+        foreach (var suffix in SqlitePetStore.Sidecars.Prepend(string.Empty))
+        {
+            TryDelete(path + suffix);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Ошибка очистки временного или старого файла не должна маскировать основную ошибку или ломать копирование (#121).
         }
     }
 

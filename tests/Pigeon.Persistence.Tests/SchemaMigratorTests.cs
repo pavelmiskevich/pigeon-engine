@@ -63,6 +63,30 @@ public sealed class SchemaMigratorTests
     }
 
     [Fact]
+    public async Task NegativeUserVersion_IsRejectedWithInvalidDataException()
+    {
+        using var db = new TestDatabase();
+        TestDatabase.Query(db.Path, "PRAGMA user_version = -1;");
+
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => new SqliteSchemaMigrator(db.Path).MigrateAsync(TestContext.Current.CancellationToken).AsTask());
+    }
+
+    [Fact]
+    public async Task GetVersion_OnMissingFile_ReturnsZeroWithoutCreatingFile()
+    {
+        using var db = new TestDatabase();
+        var missing = Path.Combine(db.Directory, "does-not-exist.db");
+
+        var version = await new SqliteSchemaMigrator(missing).GetVersionAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, version);
+        Assert.False(File.Exists(missing));
+        Assert.False(File.Exists(missing + "-wal"));
+        Assert.False(File.Exists(missing + "-shm"));
+    }
+
+    [Fact]
     public void ExpectedColumns_CoverEverySupportedVersion() =>
         Assert.Equal(
             Enumerable.Range(1, SqliteSchemaMigrator.LatestVersion).ToList(),
