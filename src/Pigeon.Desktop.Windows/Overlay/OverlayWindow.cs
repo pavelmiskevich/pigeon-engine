@@ -92,6 +92,9 @@ public sealed class OverlayWindow : IDisposable
 
     public bool IsShown { get; private set; }
 
+    /// <summary>Код ошибки Win32 последнего неудачного <see cref="Present"/>; 0 — ошибок не было или нет буфера.</summary>
+    public int LastPresentError { get; private set; }
+
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
     public void EnsureSize(int width, int height)
     {
@@ -130,25 +133,37 @@ public sealed class OverlayWindow : IDisposable
         Height = height;
     }
 
-    /// <summary>Выводит буфер так, что его левый верхний угол — в (<paramref name="x"/>, <paramref name="y"/>) физических пикселей экрана.</summary>
-    public void Present(int x, int y)
+    /// <summary>
+    /// Выводит буфер так, что его левый верхний угол — в (<paramref name="x"/>, <paramref name="y"/>) физических пикселей экрана.
+    /// Возвращает <c>false</c>, если буфер не создан или <c>UpdateLayeredWindow</c> отказал (#64); код ошибки — в <see cref="LastPresentError"/>.
+    /// </summary>
+    public bool Present(int x, int y)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (Bits == IntPtr.Zero)
         {
-            return;
+            LastPresentError = 0;
+            return false;
         }
 
         var destination = new Point { X = x, Y = y };
         var size = new Size { Width = Width, Height = Height };
         var source = new Point();
         var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = AcSrcAlpha };
-        UpdateLayeredWindow(Handle, IntPtr.Zero, ref destination, ref size, _memoryDc, ref source, 0, ref blend, UlwAlpha);
+        if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref destination, ref size, _memoryDc, ref source, 0, ref blend, UlwAlpha))
+        {
+            LastPresentError = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        LastPresentError = 0;
         if (!IsShown)
         {
             ShowWindow(Handle, SwShowNoActivate);
             IsShown = true;
         }
+
+        return true;
     }
 
     public void Hide()
@@ -395,6 +410,27 @@ public sealed class TopmostKeeper : IDisposable
     }
 }
 
+internal static class DpiAwarenessCheck
+{
+    public static void EnsurePerMonitorV2(bool setSucceeded, bool alreadyPerMonitorV2, int win32Error, int currentAwareness)
+    {
+        if (setSucceeded || alreadyPerMonitorV2)
+        {
+            return;
+        }
+
+        var mode = currentAwareness switch
+        {
+            0 => "Unaware",
+            1 => "SystemAware",
+            2 => "PerMonitorAware",
+            _ => $"Unknown({currentAwareness})",
+        };
+        throw new InvalidOperationException(
+            $"Не удалось включить Per-Monitor DPI V2 (код Win32 {win32Error}, фактический режим процесса: {mode}).");
+    }
+}
+
 /// <summary>Очередь сообщений потока окон: прокачка и ожидание без опроса.</summary>
 [SupportedOSPlatform("windows")]
 public static class MessageLoop
@@ -404,8 +440,23 @@ public static class MessageLoop
     private const uint QsAllInput = 0x04FF;
     private const uint MwmoInputAvailable = 0x0004;
 
-    /// <summary>Режим DPI процесса — Per-Monitor V2: координаты окон в физических пикселях каждого монитора.</summary>
-    public static void EnablePerMonitorDpi() => SetProcessDpiAwarenessContext(-4);
+    /// <summary>
+    /// Включает Per-Monitor DPI V2 до создания окон: координаты в физических пикселях каждого
+    /// монитора (#64). Если система отказала и процесс не в Per-Monitor V2 — явная ошибка запуска.
+    /// </summary>
+    public static void EnablePerMonitorDpi()
+    {
+        if (SetProcessDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2))
+        {
+            return;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+        var current = GetThreadDpiAwarenessContext();
+        var alreadyV2 = AreDpiAwarenessContextsEqual(current, DpiAwarenessContextPerMonitorAwareV2);
+        var awareness = GetAwarenessFromDpiAwarenessContext(current);
+        DpiAwarenessCheck.EnsurePerMonitorV2(setSucceeded: false, alreadyV2, error, awareness);
+    }
 
     /// <summary>Обрабатывает все сообщения в очереди; false — пришёл WM_QUIT.</summary>
     public static bool Pump()

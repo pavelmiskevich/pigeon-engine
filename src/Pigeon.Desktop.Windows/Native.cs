@@ -31,6 +31,8 @@ internal static class Native
     public const uint NotifyForThisSession = 0;
     public static readonly IntPtr HkeyCurrentUser = unchecked((IntPtr)(int)0x80000001);
     public const int KeyRead = 0x20019;
+    public static readonly IntPtr DpiAwarenessContextPerMonitorAwareV2 = new(-4);
+    public const int DpiAwarenessPerMonitorAware = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect
@@ -179,7 +181,7 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern uint MsgWaitForMultipleObjectsEx(uint count, IntPtr handles, uint milliseconds, uint wakeMask, uint flags);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screenDc, ref Point destination, ref Size size,
         IntPtr sourceDc, ref Point source, uint colorKey, ref BlendFunction blend, uint flags);
@@ -191,8 +193,19 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
     [DllImport("user32.dll")]
-    public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr context);
+    public static extern IntPtr GetThreadDpiAwarenessContext();
+
+    [DllImport("user32.dll")]
+    public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandleW(string? name);

@@ -134,6 +134,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var firstFrame = true;
 
         var faults = new FaultBoundary(log);
+        var presentFailures = new PresentFailureTracker(log);
 
         log.Info($"Мир: уровень {world.Level}, мониторов {world.Topology.Monitors.Count}.");
         Console.WriteLine($"Голубь на мониторе {world.PigeonMonitor}, уровень {world.Level}. Меню — правый клик по голубю.");
@@ -307,14 +308,24 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     var due = schedule.Step((current, index), (shown, shownFrame), animating, clipNext, now);
                     if (due)
                     {
-                        renderer.Draw(sheet, index, current);
-                        shown = current;
-                        shownFrame = index;
-                        measurement?.OnFrame(now);
-                        if (firstFrame)
+                        if (renderer.Draw(sheet, index, current, out var presentError))
                         {
-                            firstFrame = false;
-                            measurement?.OnFirstFrame();
+                            presentFailures.OnSuccess();
+                            shown = current;
+                            shownFrame = index;
+                            measurement?.OnFrame(now);
+                            if (firstFrame)
+                            {
+                                firstFrame = false;
+                                measurement?.OnFirstFrame();
+                            }
+                        }
+                        else if (presentFailures.OnFailure(presentError))
+                        {
+                            pigeon.Hide();
+                            shadow.Hide();
+                            shown = null;
+                            shownFrame = -1;
                         }
                     }
                 }
@@ -343,7 +354,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 // месте и без кадра — спать до смены кадра или опроса экрана. Отдельно ради тика
                 // симуляции не просыпаемся: она досчитает пропущенные шаги при следующем пробуждении.
                 var pace = FramePacing.Next(
-                    hasFrame: frame is not null,
+                    hasFrame: frame is not null && !presentFailures.IsHidden,
                     animating,
                     schedule.NextChange,
                     nextRefresh: lastRefresh + WorldRefresh,
