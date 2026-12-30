@@ -128,9 +128,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var lastRefresh = clock.Elapsed;
         var lastLoop = clock.Elapsed;
         var measuredWalk = 0.0;
-        StageFrame? shown = null;
-        var shownFrame = -1;
-        var nextChange = TimeSpan.Zero;
+        var schedule = new FrameSchedule(MovingFrame);
         var firstFrame = true;
 
         var faults = new FaultBoundary(log);
@@ -218,7 +216,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 {
                     var seen = locomotion.Body;
                     var scale = world.MonitorAt(seen.X, seen.Y - 1)?.Scale ?? 1.0;
-                    (double X, double Y)? middle = shown is not null && !hidden && !locomotion.IsHeld
+                    (double X, double Y)? middle = schedule.HasShown && !hidden && !locomotion.IsHeld
                         ? (seen.X, seen.Y - (BodyMiddle * scale))
                         : null;
                     (double X, double Y)? cursor = !hidden && CursorPosition.Read() is { } point ? (point.X, point.Y) : null;
@@ -279,7 +277,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 {
                     pigeon.Hide();
                     shadow.Hide();
-                    shown = null;
+                    schedule.Hide();
                 }
                 else
                 {
@@ -296,13 +294,11 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     }
 
                     // В движении кадры идут по расписанию 60 Гц; на месте — только когда сменился
-                    // кадр клипа или сцена.
-                    var due = animating ? now >= nextChange : current != shown || index != shownFrame;
-                    if (due)
+                    // кадр клипа или сцена. Переход из покоя в движение рисует сразу (#96).
+                    var clipNext = !animating ? player.NextChange(sheet, now) : TimeSpan.Zero;
+                    if (schedule.Step(current, index, animating, clipNext, now))
                     {
                         renderer.Draw(sheet, index, current);
-                        shown = current;
-                        shownFrame = index;
                         measurement?.OnFrame(now);
                         if (firstFrame)
                         {
@@ -310,11 +306,6 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                             measurement?.OnFirstFrame();
                         }
                     }
-
-                    nextChange = !animating ? player.NextChange(sheet, now)
-                        : !due ? nextChange
-                        : nextChange + MovingFrame > now ? nextChange + MovingFrame
-                        : now + MovingFrame;
                 }
 
                 sprites.ReleaseUnused(now, UnusedClip);
@@ -343,7 +334,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 var pace = FramePacing.Next(
                     hasFrame: frame is not null,
                     animating,
-                    nextChange,
+                    schedule.NextChange,
                     nextRefresh: lastRefresh + WorldRefresh,
                     pollAt: now + (world.Cursor.IsNear ? CursorNearSleep : LongestSleep),
                     now);

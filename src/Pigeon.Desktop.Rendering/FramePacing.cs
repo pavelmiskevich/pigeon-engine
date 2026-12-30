@@ -33,3 +33,74 @@ public static class FramePacing
         return new Pace(AwaitComposition: false, wake > now ? wake : now);
     }
 }
+
+/// <summary>
+/// Когда перерисовывать кадр голубя и когда ждать следующего кадра (#96):
+/// на месте — только при смене сцены или кадра клипа, с пересчётом срока следующей смены;
+/// в движении — по расписанию 60 Гц, а сам переход из покоя или скрытого состояния в движение
+/// рисует актуальный кадр сразу и запускает новый отсчёт, не наследуя <see cref="TimeSpan.MaxValue"/>
+/// от доигравшего клипа вроде <c>peck</c>.
+/// </summary>
+public sealed class FrameSchedule
+{
+    private readonly TimeSpan _movingFrame;
+    private StageFrame? _shown;
+    private int _shownFrame = -1;
+    private bool _wasAnimating;
+    private TimeSpan _nextChange;
+
+    public FrameSchedule(TimeSpan movingFrame)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(movingFrame, TimeSpan.Zero);
+        _movingFrame = movingFrame;
+    }
+
+    public TimeSpan NextChange => _nextChange;
+
+    public bool HasShown => _shown is not null;
+
+    /// <summary>Окно скрыто: следующий видимый кадр нарисуется сразу.</summary>
+    public void Hide()
+    {
+        _shown = null;
+        _shownFrame = -1;
+        _wasAnimating = false;
+    }
+
+    /// <summary>
+    /// Решает, нужно ли рисовать кадр <paramref name="current"/> с индексом <paramref name="frameIndex"/>
+    /// в момент <paramref name="now"/>, и обновляет <see cref="NextChange"/>.
+    /// </summary>
+    /// <param name="clipNextChange">Когда сменится кадр клипа по <see cref="ClipPlayer.NextChange"/>; используется в покое.</param>
+    public bool Step(StageFrame current, int frameIndex, bool animating, TimeSpan clipNextChange, TimeSpan now)
+    {
+        var enteredMotion = animating && !_wasAnimating;
+        var due = animating
+            ? enteredMotion || now >= _nextChange
+            : current != _shown || frameIndex != _shownFrame;
+
+        if (due)
+        {
+            _shown = current;
+            _shownFrame = frameIndex;
+        }
+
+        if (!animating)
+        {
+            _nextChange = clipNextChange;
+        }
+        else if (enteredMotion)
+        {
+            _nextChange = now + _movingFrame;
+        }
+        else if (due)
+        {
+            _nextChange = _nextChange <= TimeSpan.MaxValue - _movingFrame && _nextChange + _movingFrame > now
+                ? _nextChange + _movingFrame
+                : now + _movingFrame;
+        }
+
+        _wasAnimating = animating;
+        return due;
+    }
+}
