@@ -211,6 +211,104 @@ public sealed class BackgroundWriterTests
         Assert.Equal(simulation.JournalLength, await store.GetLengthAsync(Pet, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task ThrowingFailedHandler_DoesNotHangFlushAsync_AndNotifiesOtherSubscribers()
+    {
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        var store = new FlakyStore(await SqlitePetStore.OpenAsync(db.Path, token)) { FailNext = 1 };
+        var observed = new List<PetWriteFailure>();
+        var simulation = new PigeonSimulation(Seed, SimulationOptions.Desktop);
+        var options = new PetWriterOptions(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), Retention: null);
+        await using var writer = new BackgroundPetWriter(store, store, Pet, options, Task.Delay);
+        writer.Failed += (_, _) => throw new InvalidOperationException("boom");
+        writer.Failed += (_, failure) => { lock (observed) { observed.Add(failure); } };
+
+        simulation.Submit(new UserPoked());
+        simulation.RunTicks(10);
+        writer.Enqueue(simulation.CreateSnapshot(), simulation.Journal);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5), token));
+        lock (observed)
+        {
+            var failure = Assert.Single(observed);
+            Assert.True(failure.WillRetry);
+        }
+
+        // Следующее сохранение после сбоя обработчика проходит штатно.
+        var saved = simulation.JournalLength;
+        simulation.Submit(new UserPoked());
+        simulation.RunTicks(10);
+        writer.Enqueue(simulation.CreateSnapshot(), simulation.GetJournalFrom(saved));
+        await writer.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.Equal(simulation.JournalLength, writer.ConfirmedLength);
+    }
+
+    [Theory]
+    [InlineData("invalid-data")]
+    [InlineData("corrupted")]
+    [InlineData("sqlite-error")]
+    [InlineData("sqlite-constraint")]
+    public async Task PermanentErrors_StopWriterImmediatelyWithoutRetrying(string kind)
+    {
+        Exception error = kind switch
+        {
+            "invalid-data" => new InvalidDataException("bad"),
+            "corrupted" => new PetStoreCorruptedException("corrupt", new IOException("inner")),
+            "sqlite-error" => new SqliteException("sql error", 1),
+            "sqlite-constraint" => new SqliteException("constraint", 19),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        var store = new FlakyStore(await SqlitePetStore.OpenAsync(db.Path, token))
+        {
+            FailNext = int.MaxValue,
+            Error = error,
+        };
+        var failures = new List<PetWriteFailure>();
+        var simulation = TestDatabase.RunSimulation(Seed, 200);
+        var writer = new BackgroundPetWriter(store, store, Pet, null, (_, _) => Task.CompletedTask);
+        writer.Failed += (_, failure) => { lock (failures) { failures.Add(failure); } };
+
+        writer.Enqueue(simulation.CreateSnapshot(), simulation.Journal);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5), token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.DisposeAsync().AsTask());
+        lock (failures)
+        {
+            var single = Assert.Single(failures);
+            Assert.False(single.WillRetry);
+        }
+
+        Assert.Equal(1, store.Attempts);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhenFinalSaveFails_AttachesLastFailureAsInnerException()
+    {
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        var store = new FlakyStore(await SqlitePetStore.OpenAsync(db.Path, token))
+        {
+            FailNext = int.MaxValue,
+            Error = new SqliteException("disk I/O error", 10, 3850),
+        };
+        var firstFailure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new PetWriterOptions(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), Retention: null);
+        var writer = new BackgroundPetWriter(store, store, Pet, options, Task.Delay);
+        writer.Failed += (_, _) => firstFailure.TrySetResult();
+
+        var simulation = TestDatabase.RunSimulation(Seed, 100);
+        writer.Enqueue(simulation.CreateSnapshot(), simulation.Journal);
+        await firstFailure.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => writer.DisposeAsync().AsTask());
+        var inner = Assert.IsType<SqliteException>(error.InnerException);
+        Assert.Equal(10, inner.SqliteErrorCode);
+    }
+
     /// <summary>Хранилище, которое отказывает заданное число раз.</summary>
     private sealed class FlakyStore(SqlitePetStore inner) : IPetStore, IEventJournal
     {

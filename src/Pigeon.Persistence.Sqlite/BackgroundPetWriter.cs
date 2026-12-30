@@ -53,6 +53,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
     private SimulationSnapshot? _latest;
     private long _confirmed;
     private Exception? _stopped;
+    private Exception? _lastFailure;
     private long _successfulSaves;
 
     /// <summary>Писатель в базу SQLite; журнал усекается по <see cref="PetWriterOptions.Retention"/>.</summary>
@@ -136,7 +137,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
 
         if (_latest is not null)
         {
-            throw new InvalidOperationException("Фоновая запись питомца не сохранила последний снимок.");
+            throw new InvalidOperationException("Фоновая запись питомца не сохранила последний снимок.", _lastFailure);
         }
     }
 
@@ -144,66 +145,90 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
     {
         var reader = _requests.Reader;
         var failures = 0;
-        Exception? lastFailure = null;
-        while (true)
+        var pendingFlushes = new List<TaskCompletionSource>();
+        try
         {
-            // Есть несохранённое — ждём нового запроса не дольше паузы до повтора.
-            if (_latest is not null && _stopped is null && failures > 0)
+            while (true)
             {
-                var pause = Pause(failures);
-                using var timeout = new CancellationTokenSource();
-                var wait = reader.WaitToReadAsync(timeout.Token).AsTask();
-                var delay = _delay(pause, timeout.Token);
-                var first = await Task.WhenAny(wait, delay).ConfigureAwait(false);
-                await timeout.CancelAsync().ConfigureAwait(false);
-                if (first == delay)
+                // Есть несохранённое — ждём нового запроса не дольше паузы до повтора.
+                if (_latest is not null && _stopped is null && failures > 0)
                 {
-                    (failures, lastFailure) = await SaveAsync(failures).ConfigureAwait(false);
-                    continue;
-                }
+                    var pause = Pause(failures);
+                    using var timeout = new CancellationTokenSource();
+                    var wait = reader.WaitToReadAsync(timeout.Token).AsTask();
+                    var delay = _delay(pause, timeout.Token);
+                    var first = await Task.WhenAny(wait, delay).ConfigureAwait(false);
+                    await timeout.CancelAsync().ConfigureAwait(false);
+                    if (first == delay)
+                    {
+                        (failures, _lastFailure) = await SaveAsync(failures).ConfigureAwait(false);
+                        continue;
+                    }
 
-                if (!await IgnoreCancellation(wait).ConfigureAwait(false))
+                    if (!await IgnoreCancellation(wait).ConfigureAwait(false))
+                    {
+                        // Очередь закрыта: последняя попытка перед выходом.
+                        (_, _lastFailure) = await SaveAsync(failures).ConfigureAwait(false);
+                        return;
+                    }
+                }
+                else if (!await reader.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    // Очередь закрыта: последняя попытка перед выходом.
-                    await SaveAsync(failures).ConfigureAwait(false);
                     return;
                 }
-            }
-            else if (!await reader.WaitToReadAsync().ConfigureAwait(false))
-            {
-                return;
-            }
 
-            // Всё, что накопилось в очереди, — одно сохранение последнего снимка.
-            var flushes = new List<TaskCompletionSource>();
+                // Всё, что накопилось в очереди, — одно сохранение последнего снимка.
+                while (reader.TryRead(out var request))
+                {
+                    if (request.Flushed is { } flushed)
+                    {
+                        pendingFlushes.Add(flushed);
+                    }
+                    else if (_stopped is null)
+                    {
+                        Accept(request);
+                    }
+                }
+
+                if (_latest is not null && _stopped is null)
+                {
+                    (failures, _lastFailure) = await SaveAsync(failures).ConfigureAwait(false);
+                }
+
+                CompleteFlushes(pendingFlushes, _stopped ?? (_latest is not null ? _lastFailure : null));
+                pendingFlushes.Clear();
+            }
+        }
+#pragma warning disable CA1031 // Любая неожиданная ошибка фоновой задачи не должна вешать FlushAsync навсегда (#120).
+        catch (Exception fatal)
+#pragma warning restore CA1031
+        {
+            _stopped ??= fatal;
+            _requests.Writer.TryComplete();
             while (reader.TryRead(out var request))
             {
                 if (request.Flushed is { } flushed)
                 {
-                    flushes.Add(flushed);
-                }
-                else if (_stopped is null)
-                {
-                    Accept(request);
+                    pendingFlushes.Add(flushed);
                 }
             }
 
-            if (_latest is not null && _stopped is null)
-            {
-                (failures, lastFailure) = await SaveAsync(failures).ConfigureAwait(false);
-            }
+            CompleteFlushes(pendingFlushes, _stopped);
+            pendingFlushes.Clear();
+        }
+    }
 
-            foreach (var flushed in flushes)
+    private static void CompleteFlushes(List<TaskCompletionSource> flushes, Exception? error)
+    {
+        foreach (var flushed in flushes)
+        {
+            if (error is null)
             {
-                var error = _stopped ?? (_latest is not null ? lastFailure : null);
-                if (error is null)
-                {
-                    flushed.SetResult();
-                }
-                else
-                {
-                    flushed.SetException(new InvalidOperationException("Фоновая запись питомца завершилась с ошибкой.", error));
-                }
+                flushed.TrySetResult();
+            }
+            else
+            {
+                flushed.TrySetException(new InvalidOperationException("Фоновая запись питомца завершилась с ошибкой.", error));
             }
         }
     }
@@ -261,7 +286,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
         {
             if (IsTransient(exception))
             {
-                Failed?.Invoke(this, new PetWriteFailure(exception, failures + 1, WillRetry: true));
+                NotifyFailed(new PetWriteFailure(exception, failures + 1, WillRetry: true));
             }
             else
             {
@@ -298,14 +323,15 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
         catch (Exception exception)
 #pragma warning restore CA1031
         {
-            Failed?.Invoke(this, new PetWriteFailure(exception, 1, WillRetry: true));
+            NotifyFailed(new PetWriteFailure(exception, 1, WillRetry: true));
         }
     }
 
-    /// <summary>Пройдёт само: файл занят, база временно недоступна. Порча и разрыв журнала — нет.</summary>
+    /// <summary>Пройдёт само: файл занят, база временно недоступна. Порча, неверные данные и разрыв журнала — нет.</summary>
     private static bool IsTransient(Exception exception) => exception switch
     {
-        SqliteException sqlite => !TransientRetry.IsCorruption(sqlite),
+        SqliteException sqlite => TransientRetry.IsTransient(sqlite),
+        InvalidDataException or PetStoreCorruptedException => false,
         IOException => true,
         _ => false,
     };
@@ -319,7 +345,28 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
         }
 
         _stopped = error;
-        Failed?.Invoke(this, new PetWriteFailure(error, attempt, WillRetry: false));
+        NotifyFailed(new PetWriteFailure(error, attempt, WillRetry: false));
+    }
+
+    private void NotifyFailed(PetWriteFailure failure)
+    {
+        if (Failed is not { } handlers)
+        {
+            return;
+        }
+
+        foreach (var entry in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((EventHandler<PetWriteFailure>)entry)(this, failure);
+            }
+#pragma warning disable CA1031 // Ошибка подписчика события не должна останавливать фоновую запись или другие обработчики (#120).
+            catch (Exception)
+#pragma warning restore CA1031
+            {
+            }
+        }
     }
 
     private TimeSpan Pause(int failures)
