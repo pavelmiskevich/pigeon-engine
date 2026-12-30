@@ -20,6 +20,7 @@ internal static class Native
     public const uint EventSystemForeground = 0x0003;
     public const uint EventObjectLocationChange = 0x800B;
     public const uint WinEventOutOfContext = 0x0000;
+    public const uint WinEventSkipOwnProcess = 0x0002;
     public const uint AbmGetTaskbarPos = 0x00000005;
     public const uint AbmGetState = 0x00000004;
     public const uint AbsAutoHide = 0x0000001;
@@ -346,6 +347,9 @@ internal static class Native
 
     [DllImport("kernel32.dll")]
     public static extern uint GetTickCount();
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
