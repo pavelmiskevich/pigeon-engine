@@ -283,7 +283,10 @@ public sealed class PigeonSimulation
 
     /// <summary>
     /// Воспроизводит симуляцию по журналу и выполняет <paramref name="ticks"/> тиков. Рождение и
-    /// конфигурация должны совпадать с исходными.
+    /// конфигурация должны совпадать с исходными. Все записи проверяются на порядок тиков и
+    /// непустое событие, но записи с тиком больше <paramref name="ticks"/> в очередь ожидания не
+    /// ставятся — при продолжении после частичного воспроизведения непроигранный хвост отбрасывается,
+    /// и новые входы через <see cref="Submit"/> применяются на ближайшем тике.
     /// </summary>
     public static PigeonSimulation Replay(
         ulong seed,
@@ -294,18 +297,27 @@ public sealed class PigeonSimulation
         BehaviorConfig? behavior = null)
     {
         ArgumentNullException.ThrowIfNull(journal);
+        ArgumentOutOfRangeException.ThrowIfNegative(ticks);
 
         var simulation = new PigeonSimulation(seed, options, personality, behavior);
         long previousTick = 0;
         foreach (var entry in journal)
         {
+            if (entry.Event is null)
+            {
+                throw new ArgumentException($"Пустое событие в журнале для тика {entry.Tick}.", nameof(journal));
+            }
+
             if (entry.Tick < previousTick || entry.Tick < 1)
             {
                 throw new ArgumentException($"Журнал не упорядочен по тикам: запись для тика {entry.Tick}.", nameof(journal));
             }
 
             previousTick = entry.Tick;
-            simulation._pending.Enqueue(entry);
+            if (entry.Tick <= ticks)
+            {
+                simulation._pending.Enqueue(entry);
+            }
         }
 
         simulation.RunTicks(ticks);
@@ -316,7 +328,10 @@ public sealed class PigeonSimulation
     /// Воспроизводит симуляцию от снимка по хвосту журнала — записям с позиции
     /// <see cref="SimulationSnapshot.JournalLength"/> — до тика <paramref name="untilTick"/>. Так
     /// воспроизводят жизнь, когда журнал до снимка уже усечён (#17). Ожидающие входы снимка
-    /// входят в хвост журнала и отдельно не применяются.
+    /// входят в хвост журнала и отдельно не применяются. Все записи хвоста проверяются на порядок
+    /// тиков и непустое событие, но записи с тиком больше <paramref name="untilTick"/> в очередь
+    /// ожидания не ставятся — после остановки на промежуточном тике непроигранный хвост
+    /// отбрасывается, и новые входы через <see cref="Submit"/> применяются на ближайшем тике.
     /// </summary>
     public static PigeonSimulation ReplayFrom(
         SimulationSnapshot snapshot,
@@ -332,13 +347,21 @@ public sealed class PigeonSimulation
         var previousTick = snapshot.Tick + 1;
         foreach (var entry in tail)
         {
+            if (entry.Event is null)
+            {
+                throw new ArgumentException($"Пустое событие в хвосте журнала для тика {entry.Tick}.", nameof(tail));
+            }
+
             if (entry.Tick < previousTick)
             {
                 throw new ArgumentException($"Хвост журнала не продолжает снимок тика {snapshot.Tick}: запись для тика {entry.Tick}.", nameof(tail));
             }
 
             previousTick = entry.Tick;
-            simulation._pending.Enqueue(entry);
+            if (entry.Tick <= untilTick)
+            {
+                simulation._pending.Enqueue(entry);
+            }
         }
 
         simulation.RunTicks(untilTick - snapshot.Tick);
