@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -6,18 +7,61 @@ using Pigeon.World.Desktop.Capabilities;
 
 namespace Pigeon.Desktop.Linux;
 
+/// <summary>Выравнивание соответствует C-структуре <c>XRRMonitorInfo</c> на 32- и 64-битном Linux (#116).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct XrrMonitorInfo
+{
+    public nuint Name;
+    public int Primary;
+    public int Automatic;
+    public int OutputCount;
+    public int X;
+    public int Y;
+    public int Width;
+    public int Height;
+    public int MillimeterWidth;
+    public int MillimeterHeight;
+    public IntPtr Outputs;
+}
+
+internal static class X11ProbeParsing
+{
+    public static double ParseXftScale(string? resources)
+    {
+        if (string.IsNullOrEmpty(resources))
+        {
+            return 1.0;
+        }
+
+        foreach (var line in resources.Split('\n'))
+        {
+            if (line.StartsWith("Xft.dpi:", StringComparison.Ordinal)
+                && double.TryParse(line["Xft.dpi:".Length..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dpi)
+                && double.IsFinite(dpi)
+                && dpi > 0)
+            {
+                return dpi / 96.0;
+            }
+        }
+
+        return 1.0;
+    }
+}
+
 /// <summary>
 /// Проба Linux X11 через Xlib, XRandR, XShape и XScreenSaver (docs/platform/capability-matrix.md,
 /// механизмы X11). Поддержку оконного менеджера читает из <c>_NET_SUPPORTED</c>.
 /// </summary>
 [SupportedOSPlatform("linux")]
-internal static class X11Probe
+internal static unsafe class X11Probe
 {
     private const string Xlib = "libX11.so.6";
     private const string Xrandr = "libXrandr.so.2";
     private const string Xext = "libXext.so.6";
     private const string Xss = "libXss.so.1";
     private const nuint AnyPropertyType = 0;
+
+    private static readonly Lock ErrorHandlerLock = new();
 
     public static CapabilityProbeResult? Probe()
     {
@@ -38,7 +82,21 @@ internal static class X11Probe
 
         try
         {
-            return ProbeDisplay(display);
+            lock (ErrorHandlerLock)
+            {
+                var previous = XSetErrorHandler((IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&IgnoreXError);
+                try
+                {
+                    return ProbeDisplay(display);
+                }
+                finally
+                {
+                    // Дожидаемся отложенных ответов X-сервера до возврата прежнего обработчика,
+                    // чтобы устаревшее окно _NET_SUPPORTING_WM_CHECK не завершило процесс exit(1) (#116).
+                    XSync(display, false);
+                    XSetErrorHandler(previous);
+                }
+            }
         }
         finally
         {
@@ -206,20 +264,8 @@ internal static class X11Probe
         return area.Length >= 4 ? new PixelRect((int)area[0], (int)area[1], (int)area[2], (int)area[3]) : null;
     }
 
-    private static double XftScale(IntPtr display)
-    {
-        var resources = Marshal.PtrToStringUTF8(XResourceManagerString(display)) ?? string.Empty;
-        foreach (var line in resources.Split('\n'))
-        {
-            if (line.StartsWith("Xft.dpi:", StringComparison.Ordinal)
-                && double.TryParse(line["Xft.dpi:".Length..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dpi))
-            {
-                return dpi / 96.0;
-            }
-        }
-
-        return 1.0;
-    }
+    private static double XftScale(IntPtr display) =>
+        X11ProbeParsing.ParseXftScale(Marshal.PtrToStringUTF8(XResourceManagerString(display)));
 
     private static List<MonitorInfo> Monitors(IntPtr display, nuint root, double scale, PixelRect? workArea)
     {
@@ -242,14 +288,12 @@ internal static class X11Probe
 
         try
         {
-            // XRRMonitorInfo: Atom name; Bool primary, automatic; int noutput, x, y, width, height,
-            // mwidth, mheight; RROutput* outputs — 56 байт на 64-битной системе.
-            const int size = 56;
+            var items = (XrrMonitorInfo*)list;
             for (var i = 0; i < count; i++)
             {
-                var item = list + (i * size);
-                var primary = Marshal.ReadInt32(item, 8) != 0;
-                var bounds = new PixelRect(Marshal.ReadInt32(item, 20), Marshal.ReadInt32(item, 24), Marshal.ReadInt32(item, 28), Marshal.ReadInt32(item, 32));
+                var info = items[i];
+                var primary = info.Primary != 0;
+                var bounds = new PixelRect(info.X, info.Y, info.Width, info.Height);
                 monitors.Add(new MonitorInfo(bounds, primary && workArea is { } area ? area : bounds, scale, primary));
             }
         }
@@ -261,11 +305,20 @@ internal static class X11Probe
         return monitors;
     }
 
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int IgnoreXError(IntPtr display, IntPtr errorEvent) => 0;
+
     [DllImport(Xlib)]
     private static extern IntPtr XOpenDisplay(IntPtr name);
 
     [DllImport(Xlib)]
     private static extern int XCloseDisplay(IntPtr display);
+
+    [DllImport(Xlib)]
+    private static extern IntPtr XSetErrorHandler(IntPtr handler);
+
+    [DllImport(Xlib)]
+    private static extern int XSync(IntPtr display, [MarshalAs(UnmanagedType.Bool)] bool discard);
 
     [DllImport(Xlib)]
     private static extern int XDefaultScreen(IntPtr display);
