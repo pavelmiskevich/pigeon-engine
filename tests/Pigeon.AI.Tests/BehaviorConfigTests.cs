@@ -199,4 +199,38 @@ public sealed class BehaviorConfigTests
     {
         Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(json));
     }
+
+    [Theory]
+    [InlineData("""{"selection":{"topK":1,"delta":0.1,"momentum":0,"travelCostScaleSeconds":10},"intents":{"wander":null}}""")]
+    [InlineData("""{"selection":{"topK":1,"delta":0.1,"momentum":0,"travelCostScaleSeconds":10},"intents":{"wander":{"considerations":[null],"durationSeconds":[1,2]}}}""")]
+    public void Parse_RejectsNullIntentAndNullConsiderationWithBehaviorConfigException(string json)
+    {
+        Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(json));
+    }
+
+    [Fact]
+    public void Problems_RejectsNaNMoodWeightsAndUndefinedEnums()
+    {
+        var baseIntent = BehaviorConfig.Default.Intents[0];
+        var withNaNArousal = BehaviorConfig.Default with { Intents = [baseIntent with { ArousalWeight = double.NaN }] };
+        var withNaNValence = BehaviorConfig.Default with { Intents = [baseIntent with { ValenceWeight = double.NaN }] };
+        var withBadInput = BehaviorConfig.Default with
+        {
+            Intents = [baseIntent with { Considerations = [new Consideration((ConsiderationInput)99, ResponseCurve.Constant(0.5))] }],
+        };
+        var withBadTrait = BehaviorConfig.Default with
+        {
+            Intents = [baseIntent with { TraitWeights = [KeyValuePair.Create((TraitKind)99, 0.2)] }],
+        };
+        var withBadTarget = BehaviorConfig.Default with
+        {
+            Intents = [baseIntent with { Targets = [(AffordanceKind)99] }],
+        };
+
+        Assert.Contains(withNaNArousal.Problems(), p => p.Contains("настроения", StringComparison.Ordinal));
+        Assert.Contains(withNaNValence.Problems(), p => p.Contains("настроения", StringComparison.Ordinal));
+        Assert.Contains(withBadInput.Problems(), p => p.Contains("неизвестный вход", StringComparison.Ordinal));
+        Assert.Contains(withBadTrait.Problems(), p => p.Contains("неизвестный трейт", StringComparison.Ordinal));
+        Assert.Contains(withBadTarget.Problems(), p => p.Contains("неизвестный тип цели", StringComparison.Ordinal));
+    }
 }

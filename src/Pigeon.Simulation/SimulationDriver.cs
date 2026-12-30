@@ -24,7 +24,8 @@ public sealed class SimulationDriver
     {
         var now = _clock.Elapsed;
         var delta = now - _lastElapsed;
+        var result = _simulation.Advance(delta);
         _lastElapsed = now;
-        return _simulation.Advance(delta);
+        return result;
     }
 }

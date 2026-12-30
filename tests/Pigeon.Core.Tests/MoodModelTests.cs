@@ -144,6 +144,16 @@ public sealed class MoodModelTests
         Assert.Equal(expected, Model.Classify(new Mood(valence, arousal, 0.0), new Needs(fatigue, boredom, attention), NeedRules));
     }
 
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void NonFiniteOrNegativeSeconds_IsRejected(double seconds)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model.Advance(Model.Baseline(Average), Average, Needs.None, NeedRules, seconds));
+    }
+
     [Fact]
     public void Validate_RejectsValuesOutOfRange()
     {

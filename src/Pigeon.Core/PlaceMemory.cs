@@ -111,6 +111,7 @@ public sealed class PlaceMemory
     public void Visit(PlaceKey place, long now, bool territory)
     {
         ArgumentException.ThrowIfNullOrEmpty(place.Value, nameof(place));
+        ArgumentOutOfRangeException.ThrowIfNegative(now);
 
         var ancestors = place.Ancestors().ToArray();
         Reinforce(place, now, Rules.VisitGain, countVisit: true, territory, place, ancestors);
@@ -128,6 +129,7 @@ public sealed class PlaceMemory
     /// <returns><c>false</c> — места нет в памяти или оно не территория.</returns>
     public bool Dwell(PlaceKey territory, long now)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(now);
         if (territory.Value is null || !_entries.TryGetValue(territory.Value, out var entry) || !entry.Territory)
         {
             return false;
