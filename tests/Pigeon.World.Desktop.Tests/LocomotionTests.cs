@@ -280,6 +280,114 @@ public sealed class LocomotionTests
         Assert.NotEqual(x, locomotion.Body.X, 1e-9);
     }
 
+    [Fact]
+    public void UnpluggedTargetMonitorMidFlight_DropsOntoRemainingMonitorAndReportsFootingGone()
+    {
+        var (world, locomotion, desktop) = Create(FakeDesktop.TwoMonitors());
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 1);
+        run.For(TimeSpan.FromSeconds(1.5));
+        Assert.Equal(Gait.Fly, locomotion.Body.Gait);
+        Assert.Equal(FakeDesktop.External, locomotion.Body.Monitor);
+
+        desktop.Topology = FakeDesktop.LaptopOnly();
+        var events = locomotion.OnWorldChanged(world.Refresh(), run.Now);
+
+        var gone = Assert.Single(events.OfType<FootingGone>());
+        Assert.Equal(DisplacementReason.TerritoryGone, gone.Reason);
+
+        run.For(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+        Assert.Equal(FakeDesktop.Laptop, locomotion.Body.Monitor);
+        Assert.Equal(FakeDesktop.Laptop, world.PigeonMonitor);
+        Assert.NotNull(world.MonitorAt(locomotion.Body.X, locomotion.Body.Y - 1));
+        Assert.Equal(1516, locomotion.Body.Y);
+        Assert.DoesNotContain(run.Events, e => e is ActionReported { Intent: IntentKind.Relocate, Outcome: ActionOutcome.Completed });
+
+        var homeId = DesktopWorld.IdOf(world.HomeSurface(FakeDesktop.Laptop)!.Key);
+        locomotion.Execute(IntentKind.Explore, homeId, 2);
+        run.For(TimeSpan.FromSeconds(120));
+
+        Assert.Contains(new ActionReported(IntentKind.Explore, 2, ActionOutcome.Completed), run.Events);
+    }
+
+    [Fact]
+    public void UnpluggedTargetMonitorMidFlight_WhileStillOverHomeMonitor_FallsWithoutTeleportingToTop()
+    {
+        var (world, locomotion, desktop) = Create(FakeDesktop.TwoMonitors());
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 1);
+        run.For(TimeSpan.FromSeconds(0.6));
+        Assert.Equal(Gait.Fly, locomotion.Body.Gait);
+        Assert.True(locomotion.Body.X < 2560, $"ожидался над ноутбуком, X={locomotion.Body.X}");
+        Assert.True(locomotion.Body.Y > 400, $"ожидался ниже верха экрана, Y={locomotion.Body.Y}");
+
+        desktop.Topology = FakeDesktop.LaptopOnly();
+        var events = locomotion.OnWorldChanged(world.Refresh(), run.Now);
+
+        Assert.Equal([new FootingGone(DisplacementReason.TerritoryGone)], events);
+        Assert.True(locomotion.Body.Y > 400, $"телепортировался наверх, Y={locomotion.Body.Y}");
+
+        run.For(TimeSpan.FromSeconds(10));
+
+        Assert.Equal((Gait.Stand, 1516.0), (locomotion.Body.Gait, locomotion.Body.Y));
+        Assert.Equal(FakeDesktop.Laptop, locomotion.Body.Monitor);
+    }
+
+    [Fact]
+    public void MovedLandingSurfaceMidFlight_LandsOnUpdatedLine()
+    {
+        var (world, locomotion, desktop) = Create(FakeDesktop.TwoMonitors());
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 1);
+        run.For(TimeSpan.FromSeconds(1));
+        Assert.Equal(Gait.Fly, locomotion.Body.Gait);
+
+        desktop.Topology = FakeDesktop.TwoMonitors() with
+        {
+            Monitors = [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen() with { WorkArea = new(2560, 0, 1920, 1020) }],
+        };
+        var events = locomotion.OnWorldChanged(world.Refresh(), run.Now);
+
+        Assert.DoesNotContain(events, e => e is FootingGone);
+        run.For(TimeSpan.FromSeconds(15));
+
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+        Assert.Equal(FakeDesktop.External, locomotion.Body.Monitor);
+        Assert.Equal(1020, locomotion.Body.Y);
+    }
+
+    [Fact]
+    public void UnpluggedTargetMonitorMidFlight_WhileHiddenAcrossGap_RecoversOntoRemainingMonitor()
+    {
+        var topology = FakeDesktop.TwoMonitors() with { Monitors = [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen(x: 3200)] };
+        var (world, locomotion, desktop) = Create(topology);
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 1);
+
+        var hidden = false;
+        for (var i = 0; i < 600 && !hidden; i++)
+        {
+            run.For(Frame);
+            hidden = locomotion.Body.Gait == Gait.Hidden;
+        }
+
+        Assert.True(hidden, "голубь должен был улететь за край в зазор между мониторами");
+
+        desktop.Topology = FakeDesktop.LaptopOnly();
+        var events = locomotion.OnWorldChanged(world.Refresh(), run.Now);
+
+        Assert.Equal([new FootingGone(DisplacementReason.TerritoryGone)], events);
+
+        run.For(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+        Assert.Equal(FakeDesktop.Laptop, locomotion.Body.Monitor);
+        Assert.NotNull(world.MonitorAt(locomotion.Body.X, locomotion.Body.Y - 1));
+        Assert.Equal(1516, locomotion.Body.Y);
+    }
+
     private static AffordanceId Territory(DesktopWorld world) =>
         world.Current().Single(a => a.Kind == AffordanceKind.TerritoryZone).Id;
 

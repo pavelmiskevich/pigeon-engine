@@ -337,6 +337,12 @@ public sealed class DesktopLocomotion
             return events;
         }
 
+        if (_step is FlightStep flight)
+        {
+            ReconcileFlight(flight, now, quiet, events);
+            return events;
+        }
+
         if (Body.IsAirborne || _surface is not { } key)
         {
             return events;
@@ -526,7 +532,11 @@ public sealed class DesktopLocomotion
 
         if (distance > _settings.CursorFlyFrom)
         {
-            Interject(new FlightStep(FlightLegs(surface, goal), surface));
+            if (FlightLegs(surface, goal) is { } legs)
+            {
+                Interject(new FlightStep(legs, surface));
+            }
+
             return false;
         }
 
@@ -574,9 +584,87 @@ public sealed class DesktopLocomotion
         _stepStarted = _lastUpdate ?? default;
     }
 
-    private void QueueFlight(Surface landing, double x) => _steps.Enqueue(new FlightStep(FlightLegs(landing, x), landing));
+    private void ReconcileFlight(FlightStep flight, TimeSpan now, bool quiet, List<LocomotionEvent> events)
+    {
+        if (_world.Topology.Find(flight.Landing.Monitor) is null)
+        {
+            Abort();
+            _requested = null;
+            events.Add(new FootingGone(DisplacementReason.TerritoryGone));
+            FallToRemainingMonitor(now, quiet);
+            return;
+        }
 
-    private List<Leg> FlightLegs(Surface landing, double x)
+        var updated = _world.Surfaces.FirstOrDefault(s => s.Key == flight.Landing.Key);
+        if (updated is null)
+        {
+            Abort();
+            _requested = null;
+            events.Add(new FootingGone(DisplacementReason.PlaceGone));
+            FallToRemainingMonitor(now, quiet, preferredMonitor: flight.Landing.Monitor);
+            return;
+        }
+
+        if (updated == flight.Landing)
+        {
+            return;
+        }
+
+        if (Body.Gait == Gait.Hidden)
+        {
+            Abort();
+            TouchDown(updated, now, quiet, fromTop: true);
+            return;
+        }
+
+        var margin = Margin(updated);
+        var targetX = Math.Clamp(flight.Legs[^1].End.X, updated.Left + margin, updated.Right - margin);
+        if (FlightLegs(updated, targetX) is { } legs)
+        {
+            _step = new FlightStep(legs, updated, SkipTakeOff: Body.Gait != Gait.TakeOff);
+            _stepStarted = now;
+        }
+        else
+        {
+            Abort();
+            _requested = null;
+            events.Add(new FootingGone(DisplacementReason.TerritoryGone));
+            FallToRemainingMonitor(now, quiet);
+        }
+    }
+
+    private void FallToRemainingMonitor(TimeSpan now, bool quiet, MonitorKey? preferredMonitor = null)
+    {
+        var onScreen = _world.MonitorAt(Body.X, Body.Y - 1);
+        if (onScreen is not null && (_world.SurfaceBelow(Body.X, Body.Y) ?? _world.HomeSurface(onScreen.Key)) is { } below)
+        {
+            TouchDown(below, now, quiet, fromTop: false);
+            return;
+        }
+
+        var fallback = (preferredMonitor is { } preferred ? _world.HomeSurface(preferred) : null)
+            ?? (_world.PigeonMonitor is { } home ? _world.HomeSurface(home) : null)
+            ?? (_world.Topology.Monitors.Count > 0 ? _world.HomeSurface(_world.Topology.Monitors[0].Key) : null);
+        if (fallback is not null)
+        {
+            TouchDown(fallback, now, quiet, fromTop: true);
+        }
+        else
+        {
+            Body = Body with { Gait = Gait.Hidden, Monitor = null };
+            _surface = null;
+        }
+    }
+
+    private void QueueFlight(Surface landing, double x)
+    {
+        if (FlightLegs(landing, x) is { } legs)
+        {
+            _steps.Enqueue(new FlightStep(legs, landing));
+        }
+    }
+
+    private List<Leg>? FlightLegs(Surface landing, double x)
     {
         var start = (Body.X, Body.Y);
         var end = (x, (double)landing.Y);
@@ -591,8 +679,15 @@ public sealed class DesktopLocomotion
         else
         {
             // Через край: вылет за свой монитор, пауза за экраном, влёт с края нужного (ТЗ §10.1).
-            var from = _world.Topology.Find(Body.Monitor ?? landing.Monitor)!;
-            var to = _world.Topology.Find(landing.Monitor)!;
+            var to = _world.Topology.Find(landing.Monitor);
+            if (to is null)
+            {
+                return null;
+            }
+
+            var from = (Body.Monitor is { } current ? _world.Topology.Find(current) : null)
+                ?? (_world.PigeonMonitor is { } home ? _world.Topology.Find(home) : null)
+                ?? to;
             var right = to.Bounds.X + (to.Bounds.Width / 2.0) > from.Bounds.X + (from.Bounds.Width / 2.0);
             var reach = 120 * scale;
             var exit = (right ? from.Bounds.X + from.Bounds.Width + reach : from.Bounds.X - reach, Math.Max(from.Bounds.Y + reach, Body.Y - (150 * scale)));
@@ -611,7 +706,13 @@ public sealed class DesktopLocomotion
     /// </summary>
     private void Fall(Surface landing, TimeSpan now, bool fromTop)
     {
-        var monitor = _world.Topology.Find(landing.Monitor)!;
+        if (_world.Topology.Find(landing.Monitor) is not { } monitor)
+        {
+            Body = Body with { Gait = Gait.Hidden, Monitor = null };
+            _surface = null;
+            return;
+        }
+
         var margin = Margin(landing);
         var x = fromTop
             ? landing.Left + ((landing.Right - landing.Left) * 0.78)
@@ -658,11 +759,11 @@ public sealed class DesktopLocomotion
     }
 
     /// <summary>Куда голубю опуститься: поверхность под собой, иначе — стол своего монитора; null — прятаться.</summary>
-    private Surface? LandingBelow()
-    {
-        var monitor = _world.MonitorAt(Body.X, Body.Y - 1)?.Key ?? Body.Monitor ?? _world.PigeonMonitor;
-        return _world.SurfaceBelow(Body.X, Body.Y) ?? (monitor is { } key ? _world.HomeSurface(key) : null);
-    }
+    private Surface? LandingBelow() =>
+        _world.SurfaceBelow(Body.X, Body.Y)
+        ?? (_world.MonitorAt(Body.X, Body.Y - 1)?.Key is { } under ? _world.HomeSurface(under) : null)
+        ?? (Body.Monitor is { } bodyMonitor ? _world.HomeSurface(bodyMonitor) : null)
+        ?? (_world.PigeonMonitor is { } homeMonitor ? _world.HomeSurface(homeMonitor) : null);
 
     /// <summary>
     /// Опустить голубя на <paramref name="landing"/>: в тишине — поставить сразу (падать некому,
@@ -750,7 +851,31 @@ public sealed class DesktopLocomotion
         }
 
         var landing = flight.Landing;
-        Body = Body with { X = flight.Legs[^1].End.X, Y = landing.Y, GroundY = landing.Y, Monitor = landing.Monitor };
+        if (_world.Topology.Find(landing.Monitor) is null)
+        {
+            Abort();
+            _requested = null;
+            events.Add(new FootingGone(DisplacementReason.TerritoryGone));
+            FallToRemainingMonitor(now, quiet: false);
+            return true;
+        }
+
+        if (_world.Surfaces.FirstOrDefault(s => s.Key == landing.Key) is { } currentLanding)
+        {
+            landing = currentLanding;
+        }
+        else
+        {
+            Abort();
+            _requested = null;
+            events.Add(new FootingGone(DisplacementReason.PlaceGone));
+            FallToRemainingMonitor(now, quiet: false, preferredMonitor: landing.Monitor);
+            return true;
+        }
+
+        var landMargin = Margin(landing);
+        var landX = Math.Clamp(flight.Legs[^1].End.X, landing.Left + landMargin, landing.Right - landMargin);
+        Body = Body with { X = landX, Y = landing.Y, GroundY = landing.Y, Monitor = landing.Monitor };
         if (t < _settings.Land)
         {
             SetGait(Gait.Land, now);
