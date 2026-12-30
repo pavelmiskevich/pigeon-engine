@@ -1,8 +1,7 @@
-import { dotnet } from './_framework/dotnet.js';
-
 const result = document.getElementById('result');
 
 try {
+  const { dotnet } = await import('./_framework/dotnet.js');
   const { getAssemblyExports, getConfig } = await dotnet.create();
   const exports = await getAssemblyExports(getConfig().mainAssemblyName);
   const report = exports.Pigeon.Wasm.Harness.DeterminismChecks.Run();

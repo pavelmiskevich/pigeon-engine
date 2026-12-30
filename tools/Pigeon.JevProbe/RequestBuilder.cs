@@ -149,15 +149,32 @@ internal static class RequestBuilder
     public static void AssertNoRawContext(Scenario scenario, string requestJson)
     {
         var user = scenario.Situation.User;
+        var root = JsonNode.Parse(requestJson);
         foreach (var raw in new[] { user.AppName, user.WindowTitle })
         {
-            if (requestJson.Contains(raw, StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(raw))
+            {
+                continue;
+            }
+
+            if (requestJson.Contains(raw, StringComparison.OrdinalIgnoreCase) || ContainsDecoded(root, raw))
             {
                 throw new InvalidOperationException(
                     $"Privacy-фильтр пропустил сырое значение в запрос сценария {scenario.Key}.");
             }
         }
     }
+
+    private static bool ContainsDecoded(JsonNode? node, string needle) => node switch
+    {
+        JsonValue value => value.TryGetValue<string>(out var text)
+            && text.Contains(needle, StringComparison.OrdinalIgnoreCase),
+        JsonObject obj => obj.Any(kv =>
+            kv.Key.Contains(needle, StringComparison.OrdinalIgnoreCase)
+            || ContainsDecoded(kv.Value, needle)),
+        JsonArray array => array.Any(item => ContainsDecoded(item, needle)),
+        _ => false,
+    };
 
     public static string TraitLabel(int value) => value switch
     {

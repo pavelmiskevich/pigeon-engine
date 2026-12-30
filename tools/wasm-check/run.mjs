@@ -54,10 +54,10 @@ await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
 const browser = await chromium.launch({ channel, headless: true });
+const browserLog = [];
 let exitCode = 1;
 try {
   const page = await browser.newPage();
-  const browserLog = [];
   page.on('console', (message) => browserLog.push(`[console.${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => browserLog.push(`[pageerror] ${error.message}`));
 
@@ -75,6 +75,13 @@ try {
   }
 
   exitCode = status === 'pass' ? 0 : 1;
+} catch (error) {
+  console.error(error);
+  if (browserLog.length > 0) {
+    console.log(browserLog.join('\n'));
+  }
+
+  exitCode = 1;
 } finally {
   await browser.close();
   server.close();

@@ -59,7 +59,7 @@ internal static class Report
 
             sb.AppendLine(Inv, $"| `{group.Key}` | {snapshots} | {group.Count()} | {ok.Count} | {(errors.Length == 0 ? "—" : errors)} "
                 + $"| {Ms(Percentile(ok, 50))} | {Ms(Percentile(ok, 90))} | {Ms(Percentile(ok, 95))} | {Ms(Percentile(ok, 99))} "
-                + $"| {Ms(ok.LastOrDefault())} | {Pct(overSecond, group.Count())} | {Pct(slow, group.Count())} | {Ms(first.LatencyMs)} |");
+                + $"| {Ms(ok.Count == 0 ? double.NaN : ok[^1])} | {Pct(overSecond, group.Count())} | {Pct(slow, group.Count())} | {Ms(first.LatencyMs)} |");
         }
 
         sb.AppendLine();

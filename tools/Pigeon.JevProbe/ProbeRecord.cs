@@ -91,7 +91,16 @@ internal static class ResponseParser
         Dictionary<string, double>? probabilities = null;
         if (intent["probabilities"] is JsonObject p)
         {
-            probabilities = p.ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<double>(), StringComparer.Ordinal);
+            probabilities = new Dictionary<string, double>(StringComparer.Ordinal);
+            foreach (var kv in p)
+            {
+                if (kv.Value is not JsonValue value || !value.TryGetValue<double>(out var probability) || !double.IsFinite(probability))
+                {
+                    throw new FormatException($"Некорректная вероятность для варианта «{kv.Key}».");
+                }
+
+                probabilities[kv.Key] = probability;
+            }
         }
 
         double? react = scenario.Situation.UnusualEvent is null
