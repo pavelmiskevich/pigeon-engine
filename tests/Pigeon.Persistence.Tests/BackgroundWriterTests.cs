@@ -211,6 +211,150 @@ public sealed class BackgroundWriterTests
         Assert.Equal(simulation.JournalLength, await store.GetLengthAsync(Pet, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task TwoWriters_WithDivergentEvents_SecondGetsConflictAndHistoryStaysConsistent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var initial = new PigeonSimulation(Seed, SimulationOptions.Desktop).CreateSnapshot();
+        await store.SaveAsync(Pet, initial, [], token);
+
+        var first = PigeonSimulation.Restore(initial);
+        var second = PigeonSimulation.Restore(initial);
+        first.Submit(new UserPoked());
+        first.RunTicks(10);
+        second.Submit(new UserPetted());
+        second.RunTicks(10);
+
+        await using var writer1 = new BackgroundPetWriter(store, Pet);
+        var writer2 = new BackgroundPetWriter(store, Pet);
+        var failures = new List<PetWriteFailure>();
+        writer2.Failed += (_, failure) => { lock (failures) { failures.Add(failure); } };
+
+        writer1.Enqueue(first.CreateSnapshot(), first.Journal);
+        await writer1.FlushAsync();
+
+        writer2.Enqueue(second.CreateSnapshot(), second.Journal);
+        await Assert.ThrowsAsync<InvalidOperationException>(writer2.FlushAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer2.DisposeAsync().AsTask());
+
+        lock (failures)
+        {
+            Assert.False(Assert.Single(failures).WillRetry);
+        }
+
+        var oldest = (await store.LoadOldestAsync(Pet, token))!;
+        var latest = (await store.LoadLatestAsync(Pet, token))!;
+        var tail = await store.ReadAsync(Pet, oldest.JournalLength, token).ToListAsync(token);
+
+        Assert.Equal(first.ComputeStateHash(), PigeonSimulation.Restore(latest).ComputeStateHash());
+        Assert.Equal(PigeonSimulation.Restore(latest).ComputeStateHash(), PigeonSimulation.ReplayFrom(oldest, tail, latest.Tick).ComputeStateHash());
+        Assert.IsType<UserPoked>(Assert.Single(tail).Event);
+    }
+
+    [Fact]
+    public async Task TwoWriters_DivergentEventDuringTransientRetry_FailsBeforeOverwritingSnapshot()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var initial = new PigeonSimulation(Seed, SimulationOptions.Desktop).CreateSnapshot();
+        await store.SaveAsync(Pet, initial, [], token);
+
+        var first = PigeonSimulation.Restore(initial);
+        var second = PigeonSimulation.Restore(initial);
+        first.Submit(new UserPoked());
+        first.RunTicks(10);
+        second.Submit(new UserPetted());
+        second.RunTicks(10);
+
+        var store2 = new FlakyStore(store) { FailNext = 1 };
+        var retryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstFailed = new TaskCompletionSource<PetWriteFailure>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource<PetWriteFailure>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var writer1 = new BackgroundPetWriter(store, Pet);
+        var writer2 = new BackgroundPetWriter(store2, store2, Pet, null, async (_, ct) =>
+        {
+            try
+            {
+                await retryGate.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+        writer2.Failed += (_, failure) =>
+        {
+            if (failure.WillRetry)
+            {
+                firstFailed.TrySetResult(failure);
+            }
+            else
+            {
+                stopped.TrySetResult(failure);
+            }
+        };
+
+        writer2.Enqueue(second.CreateSnapshot(), second.Journal);
+        Assert.True((await firstFailed.Task.WaitAsync(TimeSpan.FromSeconds(10), token)).WillRetry);
+
+        writer1.Enqueue(first.CreateSnapshot(), first.Journal);
+        await writer1.FlushAsync();
+
+        retryGate.TrySetResult();
+        var conflict = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+        Assert.False(conflict.WillRetry);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(writer2.FlushAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer2.DisposeAsync().AsTask());
+
+        var oldest = (await store.LoadOldestAsync(Pet, token))!;
+        var latest = (await store.LoadLatestAsync(Pet, token))!;
+        var tail = await store.ReadAsync(Pet, oldest.JournalLength, token).ToListAsync(token);
+
+        Assert.Equal(first.ComputeStateHash(), PigeonSimulation.Restore(latest).ComputeStateHash());
+        Assert.Equal(PigeonSimulation.Restore(latest).ComputeStateHash(), PigeonSimulation.ReplayFrom(oldest, tail, latest.Tick).ComputeStateHash());
+        Assert.IsType<UserPoked>(Assert.Single(tail).Event);
+    }
+
+    [Fact]
+    public async Task TwoWriters_WithNoNewEvents_OlderTickDoesNotOverwriteNewerSnapshot()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var initial = new PigeonSimulation(Seed, SimulationOptions.Desktop).CreateSnapshot();
+        await store.SaveAsync(Pet, initial, [], token);
+
+        var first = PigeonSimulation.Restore(initial);
+        var second = PigeonSimulation.Restore(initial);
+        first.RunTicks(50);
+        second.RunTicks(10);
+
+        await using var writer1 = new BackgroundPetWriter(store, Pet);
+        var writer2 = new BackgroundPetWriter(store, Pet);
+        var failures = new List<PetWriteFailure>();
+        writer2.Failed += (_, failure) => { lock (failures) { failures.Add(failure); } };
+
+        writer1.Enqueue(first.CreateSnapshot(), []);
+        await writer1.FlushAsync();
+
+        writer2.Enqueue(second.CreateSnapshot(), []);
+        await Assert.ThrowsAsync<InvalidOperationException>(writer2.FlushAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer2.DisposeAsync().AsTask());
+
+        lock (failures)
+        {
+            Assert.False(Assert.Single(failures).WillRetry);
+        }
+
+        var latest = (await store.LoadLatestAsync(Pet, token))!;
+        Assert.Equal(first.Tick, latest.Tick);
+        Assert.Equal(first.ComputeStateHash(), PigeonSimulation.Restore(latest).ComputeStateHash());
+    }
+
     /// <summary>Хранилище, которое отказывает заданное число раз.</summary>
     private sealed class FlakyStore(SqlitePetStore inner) : IPetStore, IEventJournal
     {

@@ -52,6 +52,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
     private long _unsavedFrom = -1;
     private SimulationSnapshot? _latest;
     private long _confirmed;
+    private bool _mayHaveCommitted;
     private Exception? _stopped;
     private long _successfulSaves;
 
@@ -242,12 +243,39 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
                 return (failures, _stopped);
             }
 
-            // База могла подтвердить часть записей раньше, чем пришёл ответ: они уже сохранены.
-            var skip = (int)Math.Min(stored - _unsavedFrom, _unsaved.Count);
-            _unsaved.RemoveRange(0, skip);
-            _unsavedFrom += skip;
+            if (stored > snapshot.JournalLength)
+            {
+                Stop(new InvalidOperationException(
+                    $"Конфликт истории питомца {_petId}: в базе {stored} записей журнала, а снимок знает только о {snapshot.JournalLength}."));
+                return (failures, _stopped);
+            }
 
+            if (stored > _unsavedFrom)
+            {
+                if (!_mayHaveCommitted)
+                {
+                    Stop(new InvalidOperationException(
+                        $"Конфликт истории питомца {_petId}: в базе уже {stored} записей журнала (ожидалось {_unsavedFrom})."));
+                    return (failures, _stopped);
+                }
+
+                // Повтор собственного сохранения, ответ которого мог потеряться: пропускаем только те
+                // записи, которые действительно совпадают с уже лежащими в журнале базы (#94).
+                var skip = (int)(stored - _unsavedFrom);
+                if (!await StoredEntriesMatchAsync(_unsavedFrom, skip).ConfigureAwait(false))
+                {
+                    Stop(new InvalidOperationException(
+                        $"Конфликт истории питомца {_petId}: записи журнала в базе с позиции {_unsavedFrom} не совпадают с локальными."));
+                    return (failures, _stopped);
+                }
+
+                _unsaved.RemoveRange(0, skip);
+                _unsavedFrom += skip;
+            }
+
+            _mayHaveCommitted = true;
             await _store.SaveAsync(_petId, snapshot, _unsaved, CancellationToken.None).ConfigureAwait(false);
+            _mayHaveCommitted = false;
             _unsavedFrom = snapshot.JournalLength;
             _unsaved.Clear();
             _latest = null;
@@ -300,6 +328,22 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
         {
             Failed?.Invoke(this, new PetWriteFailure(exception, 1, WillRetry: true));
         }
+    }
+
+    private async ValueTask<bool> StoredEntriesMatchAsync(long fromPosition, int expectedCount)
+    {
+        var matched = 0;
+        await foreach (var entry in _journal.ReadAsync(_petId, fromPosition, CancellationToken.None).ConfigureAwait(false))
+        {
+            if (matched >= expectedCount || entry != _unsaved[matched])
+            {
+                return false;
+            }
+
+            matched++;
+        }
+
+        return matched == expectedCount;
     }
 
     /// <summary>Пройдёт само: файл занят, база временно недоступна. Порча и разрыв журнала — нет.</summary>

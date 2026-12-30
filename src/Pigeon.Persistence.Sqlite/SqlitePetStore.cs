@@ -244,6 +244,18 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
 
         AppendJournal(connection, transaction, petId, firstPosition, newJournalEntries);
 
+        using (var checkTick = connection.CreateCommand())
+        {
+            checkTick.Transaction = transaction;
+            checkTick.CommandText = "SELECT tick FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT 1;";
+            checkTick.Parameters.AddWithValue("$pet", petId.ToString());
+            if (checkTick.ExecuteScalar() is long storedTick && snapshot.Tick < storedTick)
+            {
+                throw new InvalidOperationException(
+                    $"В базе уже есть снимок питомца {petId} на тике {storedTick}; сохранение более старого тика {snapshot.Tick} отклонено.");
+            }
+        }
+
         using (var insert = connection.CreateCommand())
         {
             insert.Transaction = transaction;
