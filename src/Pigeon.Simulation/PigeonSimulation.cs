@@ -92,6 +92,7 @@ public sealed class PigeonSimulation
     private IReadOnlyList<Affordance> _affordances;
     private IAffordanceSource? _world;
     private DecisionTrigger? _forcedTrigger;
+    private bool _actionFinishedThisTick;
     private bool _quiet;
 
     /// <summary>
@@ -417,6 +418,7 @@ public sealed class PigeonSimulation
     private void ExecuteTick()
     {
         var tick = Tick + 1;
+        _actionFinishedThisTick = false;
 
         while (_pending.TryPeek(out var entry) && entry.Tick <= tick)
         {
@@ -740,15 +742,35 @@ public sealed class PigeonSimulation
                 Force(DecisionTrigger.Interrupted);
                 break;
             case ActionFinished finished:
-                if (finished.Intent != Pigeon.Intent || finished.IntentStartedTick != Pigeon.IntentStartedTick)
+                if (!Enum.IsDefined(finished.Intent))
+                {
+                    throw new ArgumentException($"Неизвестное намерение: {(int)finished.Intent}.", nameof(inputEvent));
+                }
+
+                if (!Enum.IsDefined(finished.Outcome))
+                {
+                    throw new ArgumentException($"Неизвестный исход исполнения: {(int)finished.Outcome}.", nameof(inputEvent));
+                }
+
+                if (finished.Failure is { } failure && !Enum.IsDefined(failure))
+                {
+                    throw new ArgumentException($"Неизвестная причина неудачи: {(int)failure}.", nameof(inputEvent));
+                }
+
+                if (_actionFinishedThisTick || finished.Intent != Pigeon.Intent || finished.IntentStartedTick != Pigeon.IntentStartedTick)
                 {
                     break;
                 }
 
+                _actionFinishedThisTick = true;
                 if (finished.Outcome == ActionOutcome.Completed)
                 {
                     CountVisit(tick);
                     Pigeon.EndIntentAt(tick);
+                    if (_forcedTrigger == DecisionTrigger.TargetGone)
+                    {
+                        _forcedTrigger = null;
+                    }
                 }
                 else
                 {
@@ -776,7 +798,7 @@ public sealed class PigeonSimulation
                     }
                 }
 
-                if (Pigeon.IntentTarget is { } target && !_affordances.Any(a => a.Id == target))
+                if (tick < Pigeon.IntentEndsTick && Pigeon.IntentTarget is { } target && !_affordances.Any(a => a.Id == target))
                 {
                     Force(DecisionTrigger.TargetGone);
                 }

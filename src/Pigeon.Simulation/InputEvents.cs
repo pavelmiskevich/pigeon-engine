@@ -96,8 +96,41 @@ public sealed record FootingLost(DisplacementReason Reason) : InputEvent;
 /// Относится к намерению, начатому в тике <see cref="IntentStartedTick"/>: если голубь к этому
 /// времени уже занят другим, ответ устарел и не учитывается.
 /// </summary>
-public sealed record ActionFinished(IntentKind Intent, long IntentStartedTick, ActionOutcome Outcome, ActionFailure? Failure = null)
-    : InputEvent;
+public sealed record ActionFinished : InputEvent
+{
+    public ActionFinished(IntentKind intent, long intentStartedTick, ActionOutcome outcome, ActionFailure? failure = null)
+    {
+        if (!Enum.IsDefined(intent))
+        {
+            throw new ArgumentOutOfRangeException(nameof(intent), intent, "Неизвестное намерение.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(intentStartedTick);
+
+        if (!Enum.IsDefined(outcome))
+        {
+            throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Неизвестный исход исполнения.");
+        }
+
+        if (failure is { } f && !Enum.IsDefined(f))
+        {
+            throw new ArgumentOutOfRangeException(nameof(failure), f, "Неизвестная причина неудачи.");
+        }
+
+        Intent = intent;
+        IntentStartedTick = intentStartedTick;
+        Outcome = outcome;
+        Failure = failure;
+    }
+
+    public IntentKind Intent { get; }
+
+    public long IntentStartedTick { get; }
+
+    public ActionOutcome Outcome { get; }
+
+    public ActionFailure? Failure { get; }
+}
 
 /// <summary>
 /// Режим тишины начался или кончился (#31, ТЗ §11.7): человек попросил тишины или смотрит что-то
