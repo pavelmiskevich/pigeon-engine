@@ -12,6 +12,7 @@ internal static class Native
     public const uint WsExToolWindow = 0x00000080;
     public const uint WsExLayered = 0x00080000;
     public const uint WsExNoActivate = 0x08000000;
+    public const uint WdaNone = 0x00000000;
     public const uint WdaExcludeFromCapture = 0x00000011;
     public const uint MonitorInfoFPrimary = 0x1;
     public const int MdtEffectiveDpi = 0;
@@ -280,6 +281,10 @@ internal static class Native
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -4,6 +4,31 @@ using static Pigeon.Desktop.Windows.Native;
 
 namespace Pigeon.Desktop.Windows.Overlay;
 
+internal static class CaptureExclusionPolicy
+{
+    public const uint WdaNone = 0x00000000;
+    public const uint WdaExcludeFromCapture = 0x00000011;
+
+    public static (bool IsExcluded, int ErrorCode) Apply(bool exclude, Func<uint, bool> setAffinity, Func<int> getLastError)
+    {
+        var target = exclude ? WdaExcludeFromCapture : WdaNone;
+        if (setAffinity(target))
+        {
+            return (exclude, 0);
+        }
+
+        var error = getLastError();
+        if (exclude)
+        {
+            // На Windows младше 10 2004 или без DWM вызов отказывает: откатываемся к WDA_NONE
+            // и честно сообщаем, что C15 не применён (#77).
+            _ = setAffinity(WdaNone);
+        }
+
+        return (false, error);
+    }
+}
+
 /// <summary>
 /// Окно-оверлей Windows (ТЗ §11.2, ADR-0021): layered-окно с попиксельной альфой поверх всех, без
 /// фокуса, без кнопки на панели задач и в Alt-Tab. Пиксели рисует вызывающий код в
@@ -46,7 +71,8 @@ public sealed class OverlayWindow : IDisposable
 
     /// <param name="className">Класс окна: по нему окно узнаётся в пробах и при отладке.</param>
     /// <param name="handCursor">Над окном курсор — рука: голубя можно погладить и взять.</param>
-    public OverlayWindow(string className, bool clickThrough, bool handCursor = false)
+    /// <param name="excludeFromCapture">Исключать окно из захвата экрана (C15, ТЗ §14; по умолчанию включено).</param>
+    public OverlayWindow(string className, bool clickThrough, bool handCursor = false, bool excludeFromCapture = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(className);
 
@@ -76,6 +102,7 @@ public sealed class OverlayWindow : IDisposable
 
         Windows[Handle] = this;
         _memoryDc = CreateCompatibleDC(IntPtr.Zero);
+        SetCaptureExclusion(excludeFromCapture);
     }
 
     /// <summary>Мышь над непрозрачной частью окна, а при нажатой левой кнопке — где угодно.</summary>
@@ -94,6 +121,33 @@ public sealed class OverlayWindow : IDisposable
     public int LastPresentError { get; private set; }
 
     public bool IsShown { get; private set; }
+
+    /// <summary>Применено ли исключение окна из захвата экрана (C15, ТЗ §14).</summary>
+    public bool IsExcludedFromCapture { get; private set; }
+
+    /// <summary>Код ошибки Win32 последнего неудачного <see cref="SetCaptureExclusion"/>; 0 — успех.</summary>
+    public int LastCaptureExclusionError { get; private set; }
+
+    /// <summary>Включает или выключает исключение окна из захвата экрана (C15, #77).</summary>
+    public bool SetCaptureExclusion(bool exclude)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var (excluded, error) = CaptureExclusionPolicy.Apply(
+            exclude,
+            affinity => SetWindowDisplayAffinity(Handle, affinity),
+            Marshal.GetLastPInvokeError);
+        IsExcludedFromCapture = excluded;
+        LastCaptureExclusionError = error;
+        return error == 0;
+    }
+
+    /// <summary>Текущий аффинитет окна по <c>GetWindowDisplayAffinity</c>.</summary>
+    public uint GetDisplayAffinity()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return GetWindowDisplayAffinity(Handle, out var affinity) ? affinity : WdaNone;
+    }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
     public void EnsureSize(int width, int height)
