@@ -199,4 +199,73 @@ public sealed class BehaviorConfigTests
     {
         Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(json));
     }
+
+    [Fact]
+    public void Parse_RejectsDuplicateIntentKey()
+    {
+        const string json = """
+            {
+              "selection": { "topK": 3, "delta": 0.1, "momentum": 0, "travelCostScaleSeconds": 60 },
+              "intents": {
+                "wander": { "considerations": [ { "curve": "constant", "value": 0.3 } ], "durationSeconds": [30, 90], "cooldownSeconds": 0 },
+                "wander": { "considerations": [ { "curve": "constant", "value": 0.9 } ], "durationSeconds": [1, 2], "cooldownSeconds": 5 }
+              }
+            }
+            """;
+
+        var error = Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(json));
+
+        Assert.Contains(error.Problems, p => p.Contains("wander", StringComparison.Ordinal));
+        Assert.Contains("wander", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(
+        """{ "selection": { "topK": 3, "delta": 0.1, "momentum": 0, "travelCostScaleSeconds": 60 }, "intents": { "wander": { "considerations": [ { "curve": "constant", "value": 0.3 } ], "durationSeconds": [1, 2], "cooldownSeconds": 5, "cooldownSeconds": 7 } } }""",
+        "cooldownSeconds")]
+    [InlineData(
+        """{ "selection": { "topK": 3, "topK": 2, "delta": 0.1, "momentum": 0, "travelCostScaleSeconds": 60 }, "intents": { "wander": { "considerations": [ { "curve": "constant", "value": 0.3 } ], "durationSeconds": [1, 2] } } }""",
+        "topK")]
+    [InlineData(
+        """{ "selection": { "topK": 3, "delta": 0.1, "momentum": 0, "travelCostScaleSeconds": 60 }, "intents": { "wander": { "considerations": [ { "curve": "constant", "value": 0.3 } ], "traits": { "energy": 0.2, "energy": -0.2 }, "durationSeconds": [1, 2] } } }""",
+        "energy")]
+    [InlineData(
+        """{ "selection": { "topK": 3, "delta": 0.1, "momentum": 0, "travelCostScaleSeconds": 60 }, "intents": { "wander": { "considerations": [ { "curve": "constant", "value": 0.3 } ], "durationSeconds": [1, 2], "cooldownSeconds": 5, "cooldo\u0077nSeconds": 7 } } }""",
+        "cooldownSeconds")]
+    public void Parse_RejectsDuplicateObjectFieldAndTraitKey(string json, string expectedKey)
+    {
+        var error = Assert.Throws<BehaviorConfigException>(() => BehaviorConfigJson.Parse(json));
+
+        Assert.Contains(error.Problems, p => p.Contains(expectedKey, StringComparison.Ordinal));
+        Assert.Contains(expectedKey, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Parse_AllowsSamePropertyNamesInSiblingObjects()
+    {
+        const string json = """
+            {
+              "selection": { "topK": 2, "delta": 0.1, "momentum": 0, "travelCostScaleSeconds": 60 },
+              "intents": {
+                "wander": {
+                  "considerations": [
+                    { "curve": "constant", "value": 0.3 },
+                    { "curve": "constant", "value": 0.8 }
+                  ],
+                  "durationSeconds": [1, 2],
+                  "cooldownSeconds": 1
+                },
+                "rest": {
+                  "considerations": [ { "curve": "constant", "value": 0.5 } ],
+                  "durationSeconds": [1, 2],
+                  "cooldownSeconds": 2
+                }
+              }
+            }
+            """;
+
+        var config = BehaviorConfigJson.Parse(json);
+
+        Assert.Equal(2, config.Intents.Count);
+    }
 }
