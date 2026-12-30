@@ -17,135 +17,53 @@
 # проверка в матрице возможностей.
 set -uo pipefail
 
+PROBE_SRC="${PROBE_SRC:-/probe/pigeon-probe}"
 PROBE="${PROBE:-/tmp/pigeon-probe}"
 OUT="${OUT:-/out}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT:-60s}"
 PROBE_KILL_AFTER="${PROBE_KILL_AFTER:-5s}"
 WAIT_ATTEMPTS="${WAIT_ATTEMPTS:-50}"
 WAIT_INTERVAL="${WAIT_INTERVAL:-0.2}"
+COMPOSITOR_WAIT_BUDGET="${COMPOSITOR_WAIT_BUDGET:-30}"
+
+EXPECTED_ENVS=(
+  x11-xvfb-no-wm
+  x11-openbox
+  x11-openbox-picom
+  wayland-sway
+  wayland-weston
+  wayland-mutter
+  wayland-kwin
+)
 
 failed=()  # проба не отдала валидный JSON или не прошла проверка сохранения
 missing=() # окружение не поднялось: пробу в нём не проводили
 
-# Проверяет, что файл — ровно один корневой JSON-объект с допустимым level, ожидаемым
+_hl_src=${BASH_SOURCE[0]}
+if [ "$_hl_src" = "${_hl_src%/*}" ]; then
+  _hl_dir="."
+else
+  _hl_dir="${_hl_src%/*}"
+fi
+_hl_dir=$(cd "$_hl_dir" && pwd)
+# shellcheck disable=SC1091
+source "${_hl_dir}/validate-probe-json.sh"
+
+# Проверяет, что файл — ровно один корневой RFC 8259 JSON-объект с допустимым level, ожидаемым
 # environment.session и (для wm/compositor) непустым environment.compositor и доступным C1.
-# Возвращает: 0 — валидно (уровень в stdout), 1 — невалидно, 2 — нет JSON-парсера.
 validate_probe_report() {
-  local file=$1
-  local expected_session=$2
-  local expected_role=${3:-any}
+  validate_probe_json "$1" "$2" "${3:-any}"
+}
 
-  if command -v jq > /dev/null 2>&1; then
-    if jq -ers --arg expected_session "$expected_session" --arg expected_role "$expected_role" '
-      if (length == 1)
-         and (.[0] | type == "object")
-         and (.[0].level | type == "string")
-         and (.[0].level == "L0" or .[0].level == "L1" or .[0].level == "L2" or .[0].level == "L3")
-         and (.[0].environment | type == "object")
-         and (.[0].environment.session == $expected_session)
-         and (if $expected_role == "any" then true
-              elif $expected_role == "wm" then
-                (.[0].environment.compositor | type == "string") and (.[0].environment.compositor | length > 0)
-              elif $expected_role == "compositor" then
-                (.[0].environment.compositor | type == "string") and (.[0].environment.compositor | length > 0)
-                and (.[0].checks | type == "array")
-                and any(.[0].checks[]; (type == "object") and (.id == "C1") and (.status == "available"))
-              else false end)
-      then .[0].level
-      else empty
-      end
-    ' < "$file" 2> /dev/null; then
-      return 0
-    fi
-    return 1
-  fi
-
-  local py
-  for py in python3 python; do
-    if command -v "$py" > /dev/null 2>&1 && "$py" -c 'import json, sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' > /dev/null 2>&1; then
-      EXPECTED_SESSION="$expected_session" EXPECTED_ROLE="$expected_role" "$py" -c '
-import json, os, sys
-
-def reject_constant(_):
-    raise ValueError("invalid JSON constant")
-
-try:
-    raw = sys.stdin.buffer.read().decode("utf-8")
-    data = json.loads(raw, parse_constant=reject_constant)
-except Exception:
-    sys.exit(1)
-
-if not isinstance(data, dict):
-    sys.exit(1)
-level = data.get("level")
-if not isinstance(level, str) or level not in ("L0", "L1", "L2", "L3"):
-    sys.exit(1)
-env = data.get("environment")
-if not isinstance(env, dict) or env.get("session") != os.environ["EXPECTED_SESSION"]:
-    sys.exit(1)
-role = os.environ["EXPECTED_ROLE"]
-if role == "any":
-    pass
-elif role == "wm":
-    comp = env.get("compositor")
-    if not isinstance(comp, str) or not comp:
-        sys.exit(1)
-elif role == "compositor":
-    comp = env.get("compositor")
-    checks = data.get("checks")
-    if not isinstance(comp, str) or not comp or not isinstance(checks, list):
-        sys.exit(1)
-    if not any(isinstance(c, dict) and c.get("id") == "C1" and c.get("status") == "available" for c in checks):
-        sys.exit(1)
-else:
-    sys.exit(1)
-sys.stdout.buffer.write(level.encode("ascii"))
-' < "$file" 2> /dev/null
-      return $?
+clean_expected_reports() {
+  local env_name
+  for env_name in "${EXPECTED_ENVS[@]}"; do
+    if ! rm -f "$OUT/${env_name}.json" "$OUT/${env_name}.json.partial"; then
+      echo "Не удалось очистить предыдущий отчёт ${OUT}/${env_name}.json" >&2
+      return 1
     fi
   done
-
-  if command -v node > /dev/null 2>&1 && node -e 'process.exit(0)' > /dev/null 2>&1; then
-    EXPECTED_SESSION="$expected_session" EXPECTED_ROLE="$expected_role" node -e '
-const fs = require("fs");
-let data;
-try {
-  data = JSON.parse(fs.readFileSync(0, "utf8"));
-} catch {
-  process.exit(1);
-}
-if (!data || typeof data !== "object" || Array.isArray(data)) {
-  process.exit(1);
-}
-if (typeof data.level !== "string" || !["L0", "L1", "L2", "L3"].includes(data.level)) {
-  process.exit(1);
-}
-if (!data.environment || typeof data.environment !== "object" || Array.isArray(data.environment)
-    || data.environment.session !== process.env.EXPECTED_SESSION) {
-  process.exit(1);
-}
-const role = process.env.EXPECTED_ROLE;
-if (role === "any") {
-  // ok
-} else if (role === "wm") {
-  if (typeof data.environment.compositor !== "string" || data.environment.compositor.length === 0) {
-    process.exit(1);
-  }
-} else if (role === "compositor") {
-  if (typeof data.environment.compositor !== "string" || data.environment.compositor.length === 0
-      || !Array.isArray(data.checks)
-      || !data.checks.some(c => c && typeof c === "object" && c.id === "C1" && c.status === "available")) {
-    process.exit(1);
-  }
-} else {
-  process.exit(1);
-}
-process.stdout.write(data.level);
-' < "$file" 2> /dev/null
-    return $?
-  fi
-
-  return 2
+  return 0
 }
 
 mark_missing() {
@@ -192,7 +110,7 @@ run() {
     return
   fi
   if [ "$val_code" -eq 2 ]; then
-    echo "${name}: не найден JSON-парсер (jq, python3, python или node)" >&2
+    echo "${name}: не найден строгий JSON-парсер (python3, python или node)" >&2
     rm -f "${report}.partial" "$report"
     failed+=("$name")
     return
@@ -264,15 +182,29 @@ wait_x11_wm() {
   return 1
 }
 
+# Проверяет, что композитор X11 уже захватил _NET_WM_CM_S0 (C1: available).
+# Возвращает: 0 — готов, 1 — ещё не готов, 2 — фатальная ошибка (таймаут пробы или нет парсера).
 has_x11_compositor() {
   local display=$1
   local tmp_check="$OUT/.compositor-check.$$.json"
   local code=0
+  local val_code=0
   rm -f "$tmp_check"
   DISPLAY="$display" timeout -k "$PROBE_KILL_AFTER" "$PROBE_TIMEOUT" "$PROBE" --json > "$tmp_check" 2> /dev/null || code=$?
-  if [ "$code" -eq 0 ] && validate_probe_report "$tmp_check" x11 compositor > /dev/null 2>&1; then
+  if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
     rm -f "$tmp_check"
-    return 0
+    return 2
+  fi
+  if [ "$code" -eq 0 ]; then
+    validate_probe_report "$tmp_check" x11 compositor > /dev/null 2>&1 || val_code=$?
+    if [ "$val_code" -eq 0 ]; then
+      rm -f "$tmp_check"
+      return 0
+    fi
+    if [ "$val_code" -eq 2 ]; then
+      rm -f "$tmp_check"
+      return 2
+    fi
   fi
   rm -f "$tmp_check"
   return 1
@@ -281,13 +213,22 @@ has_x11_compositor() {
 wait_x11_compositor() {
   local display=$1
   local pid=${2:-}
-  local _
+  local start_sec=$SECONDS
+  local _ status
   for _ in $(seq 1 "$WAIT_ATTEMPTS"); do
     if [ -n "$pid" ] && ! kill -0 "$pid" 2> /dev/null; then
       return 1
     fi
-    if has_x11_compositor "$display"; then
+    status=0
+    has_x11_compositor "$display" || status=$?
+    if [ "$status" -eq 0 ]; then
       return 0
+    fi
+    if [ "$status" -eq 2 ]; then
+      return 1
+    fi
+    if [ "$((SECONDS - start_sec))" -ge "$COMPOSITOR_WAIT_BUDGET" ]; then
+      return 1
     fi
     sleep "$WAIT_INTERVAL"
   done
@@ -381,13 +322,17 @@ run_wayland_suite() {
 
 main() {
   export DEBIAN_FRONTEND=noninteractive
-  # Тома с Windows-хоста приходят без бита исполнения. Без пробы запускать нечего — выходим сразу,
-  # иначе все окружения ошибочно запишутся в «неотдавшие JSON», а не в сорванный прогон.
-  if ! cp /probe/pigeon-probe "$PROBE" || ! chmod +x "$PROBE"; then
-    echo "Не удалось подготовить ${PROBE} из /probe — пробировать нечем" >&2
+  mkdir -p "$OUT"
+  if ! clean_expected_reports; then
     exit 1
   fi
-  mkdir -p "$OUT"
+
+  # Тома с Windows-хоста приходят без бита исполнения. Без пробы запускать нечего — выходим сразу,
+  # иначе все окружения ошибочно запишутся в «неотдавшие JSON», а не в сорванный прогон.
+  if ! cp "$PROBE_SRC" "$PROBE" || ! chmod +x "$PROBE"; then
+    echo "Не удалось подготовить ${PROBE} из ${PROBE_SRC} — пробировать нечем" >&2
+    exit 1
+  fi
   export XDG_RUNTIME_DIR=/tmp/xdg
   mkdir -p "$XDG_RUNTIME_DIR"
   chmod 700 "$XDG_RUNTIME_DIR"
@@ -402,12 +347,12 @@ main() {
   if ! apt-get install -y -qq --no-install-recommends \
     xvfb openbox picom x11-utils libxss1 libxrandr2 libxext6 \
     libwayland-client0 sway weston mutter kwin-wayland dbus dbus-x11 \
-    libcap2-bin ca-certificates jq > /dev/null; then
+    libcap2-bin ca-certificates python3 > /dev/null; then
     echo "apt-get install не удался — прогон без окружений не состоится" >&2
     exit 1
   fi
-  if ! command -v jq > /dev/null 2>&1; then
-    echo "jq не найден после установки пакетов — проверка отчётов невозможна" >&2
+  if ! command -v python3 > /dev/null 2>&1 || ! python3 -c 'import json' > /dev/null 2>&1; then
+    echo "python3 (с модулем json) не найден после установки пакетов — проверка отчётов невозможна" >&2
     exit 1
   fi
 

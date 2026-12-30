@@ -3,9 +3,10 @@
 #
 #   tools/ci/capability-probe.sh <имя-пробы>
 #
-# Отчёт пишется во временный файл и становится артефактом только после строгой проверки
-# JSON-парсером (ровно один корневой объект и поле level из L0–L3). Предыдущий отчёт удаляется
-# до запуска пробы, чтобы падение или битый вывод не оставляли устаревший результат.
+# Отчёт пишется во временный файл и становится артефактом только после строгой RFC 8259 проверки
+# (ровно один корневой объект и поле level из L0–L3) через общий валидатор
+# tools/probe-linux/validate-probe-json.sh. Предыдущий отчёт удаляется до запуска пробы, чтобы
+# падение или битый вывод не оставляли устаревший результат.
 # Пустой, битый или текстовый отчёт — предупреждение в шаге и отсутствие файла: по этим
 # артефактам заполняется docs/platform/capability-matrix.md, и «проверено» там, где проба не
 # состоялась, хуже отсутствия строки.
@@ -33,74 +34,15 @@ summary() {
   fi
 }
 
-# Проверяет, что файл — ровно один корневой JSON-объект с level в L0..L3.
-# Возвращает: 0 — валидно (уровень в stdout), 1 — невалидно, 2 — нет JSON-парсера.
-# Читает через stdin, чтобы избежать преобразования путей MSYS2 в Windows-инструментах.
-validate_probe_json() {
-  local file=$1
-  if command -v jq > /dev/null 2>&1; then
-    if jq -ers '
-      if (length == 1)
-         and (.[0] | type == "object")
-         and (.[0].level | type == "string")
-         and (.[0].level == "L0" or .[0].level == "L1" or .[0].level == "L2" or .[0].level == "L3")
-      then .[0].level
-      else empty
-      end
-    ' < "$file" 2> /dev/null; then
-      return 0
-    fi
-    return 1
-  fi
-
-  local py
-  for py in python3 python; do
-    if command -v "$py" > /dev/null 2>&1 && "$py" -c 'import json, sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' > /dev/null 2>&1; then
-      "$py" -c '
-import json, sys
-
-def reject_constant(_):
-    raise ValueError("invalid JSON constant")
-
-try:
-    raw = sys.stdin.buffer.read().decode("utf-8")
-    data = json.loads(raw, parse_constant=reject_constant)
-except Exception:
-    sys.exit(1)
-
-if not isinstance(data, dict):
-    sys.exit(1)
-level = data.get("level")
-if not isinstance(level, str) or level not in ("L0", "L1", "L2", "L3"):
-    sys.exit(1)
-sys.stdout.buffer.write(level.encode("ascii"))
-' < "$file" 2> /dev/null
-      return $?
-    fi
-  done
-
-  if command -v node > /dev/null 2>&1 && node -e 'process.exit(0)' > /dev/null 2>&1; then
-    node -e '
-const fs = require("fs");
-let data;
-try {
-  data = JSON.parse(fs.readFileSync(0, "utf8"));
-} catch {
-  process.exit(1);
-}
-if (!data || typeof data !== "object" || Array.isArray(data)) {
-  process.exit(1);
-}
-if (typeof data.level !== "string" || !["L0", "L1", "L2", "L3"].includes(data.level)) {
-  process.exit(1);
-}
-process.stdout.write(data.level);
-' < "$file" 2> /dev/null
-    return $?
-  fi
-
-  return 2
-}
+script_src=${BASH_SOURCE[0]}
+if [ "$script_src" = "${script_src%/*}" ]; then
+  script_dir="."
+else
+  script_dir="${script_src%/*}"
+fi
+script_dir=$(cd "$script_dir" && pwd)
+# shellcheck disable=SC1091
+source "${script_dir}/../probe-linux/validate-probe-json.sh"
 
 if ! rm -f "$report" "$partial"; then
   echo "::error::не удалось удалить предыдущий отчёт ${report} перед пробой «${name}»" >&2
@@ -121,8 +63,8 @@ level=$(validate_probe_json "$partial") || val_code=$?
 level=$(printf '%s' "$level" | LC_ALL=C tr -d '\r\n')
 
 if [ "$val_code" -eq 2 ]; then
-  echo "::error::не найден JSON-парсер (jq, python3, python или node) для проверки отчёта «${name}»" >&2
-  summary "Проба «${name}»: не найден JSON-парсер, отчёт не сохранён"
+  echo "::error::не найден строгий JSON-парсер (python3, python или node) для проверки отчёта «${name}»" >&2
+  summary "Проба «${name}»: не найден строгий JSON-парсер, отчёт не сохранён"
   exit 1
 fi
 if [ "$val_code" -ne 0 ] || [ -z "$level" ]; then
