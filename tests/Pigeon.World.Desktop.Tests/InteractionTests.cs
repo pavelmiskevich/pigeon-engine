@@ -386,6 +386,84 @@ public sealed class InteractionTests
         Assert.True(locomotion.Body.X < 2300 - (300 * Scale));
     }
 
+    [Fact]
+    public void FlinchAndSettle_AfterLongIdleSleep_StartAtNextUpdateInsteadOfBeingEaten()
+    {
+        var (_, locomotion) = Create(FakeDesktop.LaptopOnly());
+        locomotion.Update(TimeSpan.Zero);
+
+        locomotion.Flinch();
+        locomotion.Update(TimeSpan.FromMilliseconds(450));
+        Assert.Equal(Gait.Hop, locomotion.Body.Gait);
+        Assert.True(locomotion.IsMoving);
+
+        locomotion.Update(TimeSpan.FromMilliseconds(849));
+        Assert.Equal(Gait.Hop, locomotion.Body.Gait);
+
+        locomotion.Update(TimeSpan.FromMilliseconds(850));
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+
+        // Settle(500ms) после паузы 450ms должен начинать отсчёт с момента следующего Update (450 + 500 = 950ms).
+        var (_, walking) = Create(FakeDesktop.LaptopOnly());
+        walking.Update(TimeSpan.Zero);
+        walking.Execute(IntentKind.Wander, null, 1);
+        walking.Update(TimeSpan.FromMilliseconds(10));
+        var xAtPause = walking.Body.X;
+        walking.Settle(TimeSpan.FromMilliseconds(500));
+
+        walking.Update(TimeSpan.FromMilliseconds(450));
+        Assert.Equal(Gait.Stand, walking.Body.Gait);
+        Assert.Equal(xAtPause, walking.Body.X);
+        walking.Update(TimeSpan.FromMilliseconds(949));
+        Assert.Equal(Gait.Stand, walking.Body.Gait);
+        Assert.Equal(xAtPause, walking.Body.X);
+        walking.Update(TimeSpan.FromMilliseconds(950));
+        walking.Update(TimeSpan.FromMilliseconds(1500));
+        Assert.True(walking.Body.Gait != Gait.Stand || walking.Body.X != xAtPause);
+    }
+
+    [Fact]
+    public void FollowCursor_WhenInterjectingFlightOrHop_UpdatesGaitImmediately()
+    {
+        // Далёкий курсор: на первом же Update с FollowCursor должен включиться TakeOff, а не Stand.
+        var (world, locomotion) = Create(FakeDesktop.LaptopOnly());
+        locomotion.Update(TimeSpan.Zero);
+        world.ObserveCursor((300, Floor - 100), (Home, Floor - 40), TimeSpan.Zero);
+        locomotion.Execute(IntentKind.SeekAttention, CursorPresence.Id, 5);
+
+        locomotion.Update(Frame);
+        Assert.Equal(Gait.TakeOff, locomotion.Body.Gait);
+        Assert.True(locomotion.IsMoving);
+
+        // Игра рядом с курсором: при срабатывании PlayHopEvery на этом же Update включается Hop.
+        var (playWorld, playLocomotion) = Create(FakeDesktop.LaptopOnly());
+        playLocomotion.Update(TimeSpan.Zero);
+        playWorld.ObserveCursor((Home - (45 * Scale), Floor - 60), (Home, Floor - 40), TimeSpan.Zero);
+        playLocomotion.Execute(IntentKind.Play, CursorPresence.Id, 6);
+
+        playLocomotion.Update(TimeSpan.FromMilliseconds(1200));
+        Assert.Equal(Gait.Hop, playLocomotion.Body.Gait);
+        Assert.True(playLocomotion.IsMoving);
+    }
+
+    [Fact]
+    public void CursorPresence_ResetsSpeedAndLastMoved_WhenCursorDisappears()
+    {
+        var cursor = new CursorPresence();
+        var pigeon = (500.0, 500.0);
+
+        cursor.Observe((100, 500), pigeon, 1.0, TimeSpan.Zero);
+        cursor.Observe((500, 500), pigeon, 1.0, TimeSpan.FromMilliseconds(50));
+        Assert.True(cursor.Affordance!.Risk > 0.15);
+
+        cursor.Observe(null, pigeon, 1.0, TimeSpan.FromMilliseconds(100));
+        cursor.Observe((450, 500), pigeon, 1.0, TimeSpan.FromSeconds(9));
+
+        var affordance = Assert.IsType<Affordance>(cursor.Affordance);
+        Assert.Equal(0.15, affordance.Risk, 1e-12);
+        Assert.Equal(0.5, affordance.Attractiveness);
+    }
+
     private static List<Gait> Phases(IEnumerable<Gait> gaits)
     {
         var phases = new List<Gait>();

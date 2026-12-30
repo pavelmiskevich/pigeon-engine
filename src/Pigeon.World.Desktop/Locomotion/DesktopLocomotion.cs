@@ -123,7 +123,7 @@ public sealed class DesktopLocomotion
     private readonly LocomotionSettings _settings;
     private readonly Queue<Step> _steps = new();
     private Step? _step;
-    private TimeSpan _stepStarted;
+    private TimeSpan? _stepStarted;
     /// <summary>Время последнего <see cref="Update"/>; null — после тишины: первый кадр после пробуждения без прыжка.</summary>
     private TimeSpan? _lastUpdate;
     private PlaceKey? _surface;
@@ -295,6 +295,10 @@ public sealed class DesktopLocomotion
                 }
 
                 _step = _steps.Dequeue();
+                _stepStarted = now;
+            }
+            else if (_stepStarted is null)
+            {
                 _stepStarted = now;
             }
 
@@ -503,7 +507,7 @@ public sealed class DesktopLocomotion
     /// следовать и искать внимания — подойти; играть — подойти и подпрыгивать рядом. Далёкий
     /// курсор голубь догоняет перелётом.
     /// </summary>
-    private bool FollowCursor(CursorStep step, TimeSpan now, double dt)
+    private bool FollowCursor(CursorStep step, TimeSpan now, double dt, List<LocomotionEvent> events)
     {
         if (CurrentSurface() is not { } surface || _world.Cursor.Position is not { } cursor)
         {
@@ -526,8 +530,8 @@ public sealed class DesktopLocomotion
 
         if (distance > _settings.CursorFlyFrom)
         {
-            Interject(new FlightStep(FlightLegs(surface, goal), surface));
-            return false;
+            Interject(new FlightStep(FlightLegs(surface, goal), surface), now);
+            return Advance(_step!, now, 0, events);
         }
 
         if (distance > 2)
@@ -547,8 +551,8 @@ public sealed class DesktopLocomotion
         if (hopEvery is { } every && now - step.LastHop >= every)
         {
             step.LastHop = now;
-            Interject(new HopStep());
-            return false;
+            Interject(new HopStep(), now);
+            return Advance(_step!, now, 0, events);
         }
 
         SetGait(Gait.Stand, now);
@@ -556,7 +560,7 @@ public sealed class DesktopLocomotion
     }
 
     /// <summary>Вставляет шаг перед текущим: текущий продолжится после него.</summary>
-    private void Interject(Step step)
+    private void Interject(Step step, TimeSpan? started = null)
     {
         var rest = _steps.ToArray();
         _steps.Clear();
@@ -571,7 +575,7 @@ public sealed class DesktopLocomotion
         }
 
         _step = step;
-        _stepStarted = _lastUpdate ?? default;
+        _stepStarted = started;
     }
 
     private void QueueFlight(Surface landing, double x) => _steps.Enqueue(new FlightStep(FlightLegs(landing, x), landing));
@@ -594,11 +598,12 @@ public sealed class DesktopLocomotion
             var from = _world.Topology.Find(Body.Monitor ?? landing.Monitor)!;
             var to = _world.Topology.Find(landing.Monitor)!;
             var right = to.Bounds.X + (to.Bounds.Width / 2.0) > from.Bounds.X + (from.Bounds.Width / 2.0);
-            var reach = 120 * scale;
-            var exit = (right ? from.Bounds.X + from.Bounds.Width + reach : from.Bounds.X - reach, Math.Max(from.Bounds.Y + reach, Body.Y - (150 * scale)));
-            var entry = (right ? to.Bounds.X - reach : to.Bounds.X + to.Bounds.Width + reach, Math.Max(to.Bounds.Y + reach, landing.Y - (150 * scale)));
-            legs.Add(Arc(start, exit, scale, 0.35));
-            legs.Add(new HiddenLeg(_settings.Offscreen, entry));
+            var exitReach = 120 * from.Scale;
+            var entryReach = 120 * to.Scale;
+            var exit = (right ? from.Bounds.X + from.Bounds.Width + exitReach : from.Bounds.X - exitReach, Math.Max(from.Bounds.Y + exitReach, Body.Y - (150 * from.Scale)));
+            var entry = (right ? to.Bounds.X - entryReach : to.Bounds.X + to.Bounds.Width + entryReach, Math.Max(to.Bounds.Y + entryReach, landing.Y - (150 * to.Scale)));
+            legs.Add(Arc(start, exit, from.Scale, 0.35));
+            legs.Add(new HiddenLeg(_settings.Offscreen, entry, landing.Monitor, landing.Y));
             legs.Add(Arc(entry, end, to.Scale, 0.35));
         }
 
@@ -683,7 +688,7 @@ public sealed class DesktopLocomotion
     /// <summary>Исполняет шаг; true — шаг закончен.</summary>
     private bool Advance(Step step, TimeSpan now, double dt, List<LocomotionEvent> events)
     {
-        var elapsed = now - _stepStarted;
+        var elapsed = now - (_stepStarted ?? now);
         switch (step)
         {
             case ReportStep report:
@@ -700,7 +705,7 @@ public sealed class DesktopLocomotion
             case FlightStep flight:
                 return Fly(flight, now, elapsed, events);
             case CursorStep cursor:
-                return FollowCursor(cursor, now, dt);
+                return FollowCursor(cursor, now, dt, events);
             default:
                 throw new InvalidOperationException($"Неизвестный шаг локомоции: {step}.");
         }
@@ -746,6 +751,11 @@ public sealed class DesktopLocomotion
                 return false;
             }
 
+            if (leg is HiddenLeg completedHidden)
+            {
+                Body = Body with { Monitor = completedHidden.Monitor, GroundY = completedHidden.GroundY };
+            }
+
             t -= duration;
         }
 
@@ -772,7 +782,7 @@ public sealed class DesktopLocomotion
         if (leg is HiddenLeg hidden)
         {
             SetGait(Gait.Hidden, now);
-            Body = Body with { X = hidden.End.X, Y = hidden.End.Y };
+            Body = Body with { X = hidden.End.X, Y = hidden.End.Y, Monitor = hidden.Monitor, GroundY = hidden.GroundY };
             return;
         }
 
@@ -803,13 +813,21 @@ public sealed class DesktopLocomotion
         var middle = ((from.X + to.X) / 2, Math.Min(from.Y, to.Y) - lift);
 
         // Вершина дуги не выше верха монитора под ней: голубь не вылетает за верх экрана.
-        if (_world.MonitorAt(middle.Item1, Math.Max(from.Y, to.Y) - 1) is { } below)
+        var topY = Math.Min(from.Y, to.Y);
+        if (CeilingMonitorAt(middle.Item1, topY) is { } ceiling)
         {
-            middle = (middle.Item1, Math.Max(middle.Item2, below.Bounds.Y + (90 * scale)));
+            middle = (middle.Item1, Math.Max(middle.Item2, ceiling.Bounds.Y + (90 * ceiling.Scale)));
         }
 
         return new ArcLeg(from, middle, to, FlightTime(Math.Max(distance, 1), scale));
     }
+
+    private MonitorState? CeilingMonitorAt(double x, double topY) =>
+        _world.MonitorAt(x, topY - 1)
+        ?? _world.Topology.Monitors
+            .Where(m => x >= m.Bounds.X && x < m.Bounds.X + m.Bounds.Width)
+            .OrderBy(m => Math.Abs((m.Bounds.Y + (m.Bounds.Height / 2.0)) - topY))
+            .FirstOrDefault();
 
     private bool IsVisible(ArcLeg arc)
     {
@@ -881,5 +899,5 @@ public sealed class DesktopLocomotion
         }
     }
 
-    private sealed record HiddenLeg(TimeSpan Duration, (double X, double Y) End) : Leg(End, Duration);
+    private sealed record HiddenLeg(TimeSpan Duration, (double X, double Y) End, MonitorKey Monitor, double GroundY) : Leg(End, Duration);
 }
