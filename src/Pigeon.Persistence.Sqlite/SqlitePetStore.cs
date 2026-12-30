@@ -14,8 +14,15 @@ namespace Pigeon.Persistence.Sqlite;
 /// </summary>
 public sealed class SqlitePetStore : IPetStore, IEventJournal
 {
-    /// <summary>Сколько последних снимков хранится на питомца.</summary>
+    /// <summary>
+    /// Сколько последних снимков хранится на питомца вместе с опорным снимком на каждый интервал
+    /// <see cref="AnchorInterval"/>: в пределах одного часа сохраняется 10 снимков, а на длинной
+    /// истории остаются почасовые опоры для <see cref="JournalRetention.MaxAge"/> (#119).
+    /// </summary>
     public const int SnapshotsToKeep = 10;
+
+    /// <summary>Шаг опорных снимков, которые переживают локальное усечение в <see cref="SaveAsync"/> (#119).</summary>
+    public static readonly TimeSpan AnchorInterval = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Спутниковые файлы базы: набор один и для карантина, и для восстановления, чтобы ни один
@@ -261,6 +268,8 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             insert.ExecuteNonQuery();
         }
 
+        var anchorTicks = Math.Max(1L, AnchorInterval.Ticks / snapshot.Options.Step.Ticks);
+        var recentKeep = Math.Max(1, SnapshotsToKeep - 1);
         using (var prune = connection.CreateCommand())
         {
             prune.Transaction = transaction;
@@ -268,10 +277,12 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
                 """
                 DELETE FROM snapshots
                 WHERE pet_id = $pet
-                  AND id NOT IN (SELECT id FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT $keep);
+                  AND id NOT IN (SELECT id FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT $recent)
+                  AND id NOT IN (SELECT MIN(id) FROM snapshots WHERE pet_id = $pet GROUP BY (tick / $anchorTicks));
                 """;
             prune.Parameters.AddWithValue("$pet", petId.ToString());
-            prune.Parameters.AddWithValue("$keep", SnapshotsToKeep);
+            prune.Parameters.AddWithValue("$recent", recentKeep);
+            prune.Parameters.AddWithValue("$anchorTicks", anchorTicks);
             prune.ExecuteNonQuery();
         }
 
@@ -445,13 +456,13 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         return (long)command.ExecuteScalar()!;
     }
 
-    /// <summary>Объём журнала с позиции: данные записей и по 16 байт на ключ и тик.</summary>
+    /// <summary>Объём журнала с позиции в байтах UTF-8: данные записей и по 16 байт на ключ и тик.</summary>
     private static long JournalBytesFrom(SqliteConnection connection, SqliteTransaction transaction, string pet, long from)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "SELECT COALESCE(SUM(length(type) + COALESCE(length(payload), 0) + 16), 0) FROM journal WHERE pet_id = $pet AND position >= $from;";
+            "SELECT COALESCE(SUM(length(CAST(type AS BLOB)) + COALESCE(length(CAST(payload AS BLOB)), 0) + 16), 0) FROM journal WHERE pet_id = $pet AND position >= $from;";
         command.Parameters.AddWithValue("$pet", pet);
         command.Parameters.AddWithValue("$from", from);
         return (long)command.ExecuteScalar()!;

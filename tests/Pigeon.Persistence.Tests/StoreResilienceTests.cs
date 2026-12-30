@@ -666,6 +666,117 @@ public sealed class StoreResilienceTests
         Assert.Equal(simulation.JournalLength, await store.GetLengthAsync(Pet, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task LongHistoryWithinMaxAge_KeepsHourlyAnchorsAndFullJournal_AndTrimsOlderThanMaxAge()
+    {
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var simulation = new PigeonSimulation(Seed, SimulationOptions.Desktop);
+        long saved = 0;
+
+        // Начальный снимок при рождении (как делает PetSession при первом запуске).
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), [], token);
+
+        // 60 сохранений по 1 минуте (600 тиков): 1 час жизни, журнал значительно меньше 50 МБ.
+        for (var minute = 0; minute < 60; minute++)
+        {
+            simulation.Submit(new UserPoked());
+            simulation.RunTicks(600);
+            await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.GetJournalFrom(saved), token);
+            saved = simulation.JournalLength;
+        }
+
+        var withinMaxAge = await store.TrimJournalAsync(Pet, JournalRetention.Default, token);
+        Assert.Equal(0, withinMaxAge.SnapshotsRemoved);
+        Assert.Equal(0, withinMaxAge.EntriesRemoved);
+
+        var snapshotCount = int.Parse(
+            TestDatabase.Query(db.Path, "SELECT COUNT(*) FROM snapshots;"),
+            System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(snapshotCount, 2, 12);
+
+        var oldest = (await store.LoadOldestAsync(Pet, token))!;
+        Assert.Equal(0, oldest.Tick);
+        var latest = (await store.LoadLatestAsync(Pet, token))!;
+        var tail = await store.ReadAsync(Pet, oldest.JournalLength, token).ToListAsync(token);
+        Assert.Equal(simulation.ComputeStateHash(), PigeonSimulation.ReplayFrom(oldest, tail, latest.Tick).ComputeStateHash());
+
+        // Добавляем ещё 2 часа (20 сохранений по 6 минут) и усекаем по MaxAge = 90 минут.
+        for (var step = 0; step < 20; step++)
+        {
+            simulation.Submit(new UserPoked());
+            simulation.RunTicks(3600);
+            await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.GetJournalFrom(saved), token);
+            saved = simulation.JournalLength;
+        }
+
+        var trimmed = await store.TrimJournalAsync(
+            Pet,
+            new JournalRetention(MaxBytes: long.MaxValue, MaxAge: TimeSpan.FromMinutes(90)),
+            token);
+        Assert.True(trimmed.SnapshotsRemoved > 0);
+        Assert.True(trimmed.EntriesRemoved > 0);
+
+        var newOldest = (await store.LoadOldestAsync(Pet, token))!;
+        var newLatest = (await store.LoadLatestAsync(Pet, token))!;
+        Assert.True(newLatest.Tick - newOldest.Tick <= TimeSpan.FromMinutes(90).Ticks / SimulationOptions.Desktop.Step.Ticks);
+        var newTail = await store.ReadAsync(Pet, newOldest.JournalLength, token).ToListAsync(token);
+        Assert.Equal(simulation.ComputeStateHash(), PigeonSimulation.ReplayFrom(newOldest, newTail, newLatest.Tick).ComputeStateHash());
+    }
+
+    [Fact]
+    public async Task TrimmingBySize_CountsUtf8BytesNotCharacters()
+    {
+        using var db = new TestDatabase();
+        var token = TestContext.Current.CancellationToken;
+        var store = await SqlitePetStore.OpenAsync(db.Path, token);
+        var simulation = new PigeonSimulation(Seed, SimulationOptions.Desktop);
+        long saved = 0;
+
+        for (var i = 0; i < 4; i++)
+        {
+            simulation.Submit(new UserPoked());
+            simulation.RunTicks(100);
+            await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.GetJournalFrom(saved), token);
+            saved = simulation.JournalLength;
+        }
+
+        // System.Text.Json экранирует не-ASCII как \uXXXX, поэтому проверяем прямой UTF-8 payload
+        // в таблице journal: SQLite length() вернёт символы, а CAST(... AS BLOB) — байты UTF-8.
+        using (var connection = SqliteConnections.Open(db.Path))
+        using (var update = connection.CreateCommand())
+        {
+            update.CommandText = "UPDATE journal SET payload = $payload WHERE pet_id = $pet;";
+            update.Parameters.AddWithValue("$payload", "desktop/монитор-🐦/панель-задач-длинное-имя");
+            update.Parameters.AddWithValue("$pet", Pet.ToString());
+            update.ExecuteNonQuery();
+        }
+
+        long charEstimate = 0;
+        long byteEstimate = 0;
+        using (var connection = SqliteConnections.OpenReadOnly(db.Path))
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT type, payload FROM journal WHERE pet_id = $pet ORDER BY position;";
+            command.Parameters.AddWithValue("$pet", Pet.ToString());
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var type = reader.GetString(0);
+                var payload = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                charEstimate += type.Length + payload.Length + 16;
+                byteEstimate += System.Text.Encoding.UTF8.GetByteCount(type) + System.Text.Encoding.UTF8.GetByteCount(payload) + 16;
+            }
+        }
+
+        Assert.True(byteEstimate > charEstimate, $"Ожидали UTF-8 ({byteEstimate}) > символов ({charEstimate}).");
+        var threshold = (charEstimate + byteEstimate) / 2;
+
+        var result = await store.TrimJournalAsync(Pet, new JournalRetention(MaxBytes: threshold, MaxAge: TimeSpan.FromDays(365)), token);
+        Assert.True(result.EntriesRemoved > 0, "Усечение должно ориентироваться на байты UTF-8, а не число символов.");
+    }
+
     private static readonly string[] Sidecars = ["-wal", "-shm", "-journal"];
 
     [Fact]
