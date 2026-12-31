@@ -4,31 +4,6 @@ using static Pigeon.Desktop.Windows.Native;
 
 namespace Pigeon.Desktop.Windows.Overlay;
 
-internal static class CaptureExclusionPolicy
-{
-    public const uint WdaNone = 0x00000000;
-    public const uint WdaExcludeFromCapture = 0x00000011;
-
-    public static (bool IsExcluded, int ErrorCode) Apply(bool exclude, Func<uint, bool> setAffinity, Func<int> getLastError)
-    {
-        var target = exclude ? WdaExcludeFromCapture : WdaNone;
-        if (setAffinity(target))
-        {
-            return (exclude, 0);
-        }
-
-        var error = getLastError();
-        if (exclude)
-        {
-            // На Windows младше 10 2004 или без DWM вызов отказывает: откатываемся к WDA_NONE
-            // и честно сообщаем, что C15 не применён (#77).
-            _ = setAffinity(WdaNone);
-        }
-
-        return (false, error);
-    }
-}
-
 /// <summary>
 /// Окно-оверлей Windows (ТЗ §11.2, ADR-0021): layered-окно с попиксельной альфой поверх всех, без
 /// фокуса, без кнопки на панели задач и в Alt-Tab. Пиксели рисует вызывающий код в
@@ -125,7 +100,7 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>Применено ли исключение окна из захвата экрана (C15, ТЗ §14).</summary>
     public bool IsExcludedFromCapture { get; private set; }
 
-    /// <summary>Код ошибки Win32 последнего неудачного <see cref="SetCaptureExclusion"/>; 0 — успех.</summary>
+    /// <summary>Код Win32 для последнего вызова <see cref="SetCaptureExclusion"/>. Ноль означает успех.</summary>
     public int LastCaptureExclusionError { get; private set; }
 
     /// <summary>Включает или выключает исключение окна из захвата экрана (C15, #77).</summary>
@@ -133,20 +108,17 @@ public sealed class OverlayWindow : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var (excluded, error) = CaptureExclusionPolicy.Apply(
-            exclude,
-            affinity => SetWindowDisplayAffinity(Handle, affinity),
-            Marshal.GetLastPInvokeError);
+        var (excluded, error) = CaptureExclusionPolicy.Apply(Handle, exclude);
         IsExcludedFromCapture = excluded;
         LastCaptureExclusionError = error;
         return error == 0;
     }
 
-    /// <summary>Текущий аффинитет окна по <c>GetWindowDisplayAffinity</c>.</summary>
-    public uint GetDisplayAffinity()
+    /// <summary>Текущий режим захвата окна или null при ошибке <c>GetWindowDisplayAffinity</c>.</summary>
+    public uint? GetDisplayAffinity()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return GetWindowDisplayAffinity(Handle, out var affinity) ? affinity : WdaNone;
+        return CaptureExclusionPolicy.ReadAffinity(Handle);
     }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>

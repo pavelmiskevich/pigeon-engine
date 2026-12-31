@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Pigeon.Desktop.Windows.Overlay;
 using Pigeon.World.Desktop.Capabilities;
 using static Pigeon.Desktop.Windows.Native;
 
@@ -99,9 +100,12 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
             checks.Add(Check(Capability.ClickThrough, Has(WsExTransparent) && Has(WsExLayered), "WS_EX_LAYERED + WS_EX_TRANSPARENT; прозрачные пиксели пропускают клики"));
             checks.Add(Check(Capability.AlwaysOnTop, Has(WsExTopmost), "WS_EX_TOPMOST"));
             checks.Add(Check(Capability.NoFocusNoTaskbar, Has(WsExNoActivate) && Has(WsExToolWindow), "WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW"));
-            checks.Add(SetWindowDisplayAffinity(window, WdaExcludeFromCapture)
-                ? new(Capability.CaptureExclusion, CapabilityStatus.Available, "SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)")
-                : new(Capability.CaptureExclusion, CapabilityStatus.Unavailable, "SetWindowDisplayAffinity", $"ошибка {Marshal.GetLastPInvokeError()}; нужна Windows 10 2004+"));
+            var (excluded, captureError) = CaptureExclusionPolicy.Apply(window, exclude: true);
+            const string captureMechanism = "SetWindowDisplayAffinity + GetWindowDisplayAffinity";
+            checks.Add(excluded && captureError == 0
+                ? new(Capability.CaptureExclusion, CapabilityStatus.Available, captureMechanism)
+                : new(Capability.CaptureExclusion, CapabilityStatus.Unavailable, captureMechanism,
+                    $"WDA_EXCLUDEFROMCAPTURE не подтверждён, код {captureError}. Требуется Windows 10 2004 или новее."));
 
             if (WTSRegisterSessionNotification(window, NotifyForThisSession))
             {
