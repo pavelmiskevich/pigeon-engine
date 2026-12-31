@@ -90,11 +90,11 @@ public sealed class PacingTests
         Assert.Equal(TimeSpan.MaxValue, clipNext);
 
         var peckFrame = new StageFrame("peck", 100, 100, 100, false, 1.0, 0.0, t0, 0.0);
-        Assert.True(schedule.Step(peckFrame, index, animating: false, clipNext, tEnd));
+        Assert.True(schedule.Step((peckFrame, index), default, animating: false, clipNext, tEnd));
         Assert.Equal(TimeSpan.MaxValue, schedule.NextChange);
 
         var tWait = TimeSpan.FromMilliseconds(220);
-        Assert.False(schedule.Step(peckFrame, index, animating: false, player.NextChange(peck, tWait), tWait));
+        Assert.False(schedule.Step((peckFrame, index), (peckFrame, index), animating: false, player.NextChange(peck, tWait), tWait));
         var restPace = FramePacing.Next(true, false, schedule.NextChange, tWait + TimeSpan.FromSeconds(2), tWait + TimeSpan.FromMilliseconds(500), tWait);
         Assert.False(restPace.AwaitComposition);
         Assert.Equal(tWait + TimeSpan.FromMilliseconds(500), restPace.Wake);
@@ -102,12 +102,12 @@ public sealed class PacingTests
         // Взяли в руки или начался полёт после окончания клипа peck (#96).
         var tMove = TimeSpan.FromMilliseconds(250);
         var flyFrame = peckFrame with { Clip = "fly", ClipStarted = tMove };
-        Assert.True(schedule.Step(flyFrame, 0, animating: true, TimeSpan.Zero, tMove));
+        Assert.True(schedule.Step((flyFrame, 0), (peckFrame, index), animating: true, TimeSpan.Zero, tMove));
         Assert.Equal(tMove + movingFrame, schedule.NextChange);
         Assert.True(FramePacing.Next(true, true, schedule.NextChange, tMove + TimeSpan.FromSeconds(2), tMove + TimeSpan.FromMilliseconds(500), tMove).AwaitComposition);
 
-        Assert.False(schedule.Step(flyFrame, 0, animating: true, TimeSpan.Zero, tMove + TimeSpan.FromMilliseconds(5)));
-        Assert.True(schedule.Step(flyFrame, 0, animating: true, TimeSpan.Zero, tMove + movingFrame));
+        Assert.False(schedule.Step((flyFrame, 0), (flyFrame, 0), animating: true, TimeSpan.Zero, tMove + TimeSpan.FromMilliseconds(5)));
+        Assert.True(schedule.Step((flyFrame, 0), (flyFrame, 0), animating: true, TimeSpan.Zero, tMove + movingFrame));
         Assert.Equal(tMove + movingFrame + movingFrame, schedule.NextChange);
     }
 
@@ -119,12 +119,12 @@ public sealed class PacingTests
         var t = TimeSpan.FromSeconds(5);
         var idleFrame = new StageFrame("idle", 10, 20, 20, false, 1.0, 0.0, t, 0.0);
 
-        Assert.True(schedule.Step(idleFrame, 0, animating: false, t + TimeSpan.FromMilliseconds(100), t));
+        Assert.True(schedule.Step((idleFrame, 0), default, animating: false, t + TimeSpan.FromMilliseconds(100), t));
         Assert.Equal(t + TimeSpan.FromMilliseconds(100), schedule.NextChange);
 
         var tMove = t + TimeSpan.FromMilliseconds(10);
         var flyFrame = idleFrame with { Clip = "fly", ClipStarted = tMove };
-        Assert.True(schedule.Step(flyFrame, 0, animating: true, TimeSpan.Zero, tMove));
+        Assert.True(schedule.Step((flyFrame, 0), (idleFrame, 0), animating: true, TimeSpan.Zero, tMove));
         Assert.Equal(tMove + movingFrame, schedule.NextChange);
     }
 
@@ -135,29 +135,35 @@ public sealed class PacingTests
         var t = TimeSpan.FromSeconds(1);
         var frame = new StageFrame("idle", 10, 20, 20, false, 1.0, 0.0, t, 0.0);
 
-        Assert.True(schedule.Step(frame, 0, animating: false, t + TimeSpan.FromMilliseconds(100), t));
-        Assert.False(schedule.Step(frame, 0, animating: false, t + TimeSpan.FromMilliseconds(100), t + TimeSpan.FromMilliseconds(20)));
-        Assert.True(schedule.Step(frame, 1, animating: false, t + TimeSpan.FromMilliseconds(200), t + TimeSpan.FromMilliseconds(100)));
-        Assert.True(schedule.Step(frame with { AnchorX = 11 }, 1, animating: false, t + TimeSpan.FromMilliseconds(200), t + TimeSpan.FromMilliseconds(120)));
+        Assert.True(schedule.Step((frame, 0), default, animating: false, t + TimeSpan.FromMilliseconds(100), t));
+        Assert.False(schedule.Step((frame, 0), (frame, 0), animating: false, t + TimeSpan.FromMilliseconds(100), t + TimeSpan.FromMilliseconds(20)));
+        Assert.True(schedule.Step((frame, 1), (frame, 0), animating: false, t + TimeSpan.FromMilliseconds(200), t + TimeSpan.FromMilliseconds(100)));
+        Assert.True(schedule.Step((frame with { AnchorX = 11 }, 1), (frame, 1), animating: false, t + TimeSpan.FromMilliseconds(200), t + TimeSpan.FromMilliseconds(120)));
     }
 
     [Fact]
-    public void HiddenAfterPeckEnds_ReappearingInMotionDrawsImmediately()
+    public void UnconfirmedRestingFrame_IsRetriedEvenWhenClipHasEnded()
+    {
+        var schedule = new FrameSchedule(TimeSpan.FromMilliseconds(1000.0 / 60));
+        var frame = new StageFrame("peck", 10, 20, 20, false, 1.0, 0.0, TimeSpan.Zero, 0.0);
+
+        Assert.True(schedule.Step((frame, 1), (frame, 0), animating: false, TimeSpan.MaxValue, TimeSpan.Zero));
+        // Вывод сорвался, подтверждения нет. Повтор нужен и без смены сцены или клипа.
+        Assert.True(schedule.Step((frame, 1), (frame, 0), animating: false, TimeSpan.MaxValue, TimeSpan.FromSeconds(1)));
+        Assert.False(schedule.Step((frame, 1), (frame, 1), animating: false, TimeSpan.MaxValue, TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void HiddenDuringMotion_ReappearsImmediatelyBeforePreviousDeadline()
     {
         var movingFrame = TimeSpan.FromMilliseconds(1000.0 / 60);
         var schedule = new FrameSchedule(movingFrame);
         var t = TimeSpan.FromSeconds(2);
-        var peckFrame = new StageFrame("peck", 50, 50, 50, false, 1.0, 0.0, TimeSpan.Zero, 0.0);
+        var flyFrame = new StageFrame("fly", 50, 50, 50, false, 1.0, 0.0, t, 0.0);
 
-        Assert.True(schedule.Step(peckFrame, 1, animating: false, TimeSpan.MaxValue, t));
-        Assert.True(schedule.HasShown);
-
-        schedule.Hide();
-        Assert.False(schedule.HasShown);
-
-        var tAppear = t + TimeSpan.FromSeconds(1);
-        var flyFrame = peckFrame with { Clip = "fly", ClipStarted = tAppear };
-        Assert.True(schedule.Step(flyFrame, 0, animating: true, TimeSpan.Zero, tAppear));
+        Assert.True(schedule.Step((flyFrame, 0), default, animating: true, TimeSpan.Zero, t));
+        var tAppear = t + TimeSpan.FromMilliseconds(5);
+        Assert.True(schedule.Step((flyFrame, 0), default, animating: true, TimeSpan.Zero, tAppear));
         Assert.Equal(tAppear + movingFrame, schedule.NextChange);
     }
 }

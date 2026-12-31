@@ -44,8 +44,6 @@ public static class FramePacing
 public sealed class FrameSchedule
 {
     private readonly TimeSpan _movingFrame;
-    private StageFrame? _shown;
-    private int _shownFrame = -1;
     private bool _wasAnimating;
     private TimeSpan _nextChange;
 
@@ -57,33 +55,18 @@ public sealed class FrameSchedule
 
     public TimeSpan NextChange => _nextChange;
 
-    public bool HasShown => _shown is not null;
-
-    /// <summary>Окно скрыто: следующий видимый кадр нарисуется сразу.</summary>
-    public void Hide()
-    {
-        _shown = null;
-        _shownFrame = -1;
-        _wasAnimating = false;
-    }
-
     /// <summary>
-    /// Решает, нужно ли рисовать кадр <paramref name="current"/> с индексом <paramref name="frameIndex"/>
-    /// в момент <paramref name="now"/>, и обновляет <see cref="NextChange"/>.
+    /// Решает, нужно ли рисовать кадр, и обновляет <see cref="NextChange"/>.
+    /// Хост обновляет <paramref name="shown"/> только после успешного вывода обоих окон.
     /// </summary>
     /// <param name="clipNextChange">Когда сменится кадр клипа по <see cref="ClipPlayer.NextChange"/>; используется в покое.</param>
-    public bool Step(StageFrame current, int frameIndex, bool animating, TimeSpan clipNextChange, TimeSpan now)
+    public bool Step((StageFrame Scene, int Index) current, (StageFrame? Scene, int Index) shown,
+        bool animating, TimeSpan clipNextChange, TimeSpan now)
     {
-        var enteredMotion = animating && !_wasAnimating;
+        var enteredMotion = animating && (!_wasAnimating || shown.Scene is null);
         var due = animating
             ? enteredMotion || now >= _nextChange
-            : current != _shown || frameIndex != _shownFrame;
-
-        if (due)
-        {
-            _shown = current;
-            _shownFrame = frameIndex;
-        }
+            : current != shown;
 
         if (!animating)
         {
