@@ -363,6 +363,33 @@ public sealed class PetSessionTests : IDisposable
         Assert.Equal([petA, petB], pets.Select(p => p.Id));
     }
 
+    [Fact]
+    public async Task RecoveryFailsOnSecondPet_RollsBackAndRetriesAllPetsOnReopen()
+    {
+        Directory.CreateDirectory(Data);
+        var token = TestContext.Current.CancellationToken;
+        var store = await SqlitePetStore.OpenAsync(Path.Combine(Data, PetSession.DatabaseName), token);
+        var first = new PetId(Guid.NewGuid());
+        var second = new PetId(Guid.NewGuid());
+        await store.SaveAsync(first, new PigeonSimulation(101, SimulationOptions.Desktop).CreateSnapshot(), [], token);
+        await store.SaveAsync(second, new PigeonSimulation(202, SimulationOptions.Desktop).CreateSnapshot(), [], token);
+        SeedDatabase("""
+            CREATE TRIGGER stop_recovery BEFORE INSERT ON pets WHEN EXISTS (SELECT 1 FROM pets)
+            BEGIN SELECT RAISE(ABORT, 'stop recovery'); END;
+            """);
+
+        var error = await Assert.ThrowsAsync<SqliteException>(Open);
+        Assert.Contains("stop recovery", error.Message, StringComparison.Ordinal);
+        Assert.Empty(await store.LoadPetsAsync(token));
+
+        SeedDatabase("DROP TRIGGER stop_recovery;");
+        var session = await Open();
+        await session.CloseAsync(saveFinal: false);
+        Assert.Equal(first, session.Identity.Id);
+        var pets = await store.LoadPetsAsync(token);
+        Assert.Equal([(first, 101UL), (second, 202UL)], pets.Select(p => (p.Id, p.Seed)));
+    }
+
     private void SeedDatabase(string sql)
     {
         Directory.CreateDirectory(Data);

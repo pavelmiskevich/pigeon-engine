@@ -313,12 +313,16 @@ internal sealed class PetSession
             }
 
             var identity = PetIdentity.Create(petIds[i], DefaultName, now.AddTicks(i), latest.Seed, PlumageVariant.Black);
-            await store.SavePetAsync(identity, cancellationToken).ConfigureAwait(false);
             recovered.Add(identity);
         }
 
         if (recovered.Count > 0)
         {
+            if (!await store.TryRestorePetsAsync(recovered, cancellationToken).ConfigureAwait(false))
+            {
+                return await store.LoadPetsAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             log.Info($"Карточки питомцев восстановлены из снимков прошлой версии базы ({recovered.Count}).");
         }
 
