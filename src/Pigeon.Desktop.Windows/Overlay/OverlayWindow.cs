@@ -265,32 +265,18 @@ internal static class TopmostPolicy
 {
     public const string PopupMenuClass = "#32768";
 
-    public static bool ShouldRaise(
-        bool suspended,
-        uint eventType,
-        uint foregroundEventType,
-        int objectId,
-        IntPtr window,
-        IntPtr rootWindow,
-        IReadOnlyList<IntPtr> ownWindows,
-        uint eventThread,
-        uint ownerThread,
-        string? className,
-        bool isTopmost)
-    {
-        if (suspended
-            || objectId != 0
-            || window == IntPtr.Zero
-            || rootWindow != window
-            || (ownerThread != 0 && eventThread == ownerThread)
-            || ownWindows.Contains(window)
-            || string.Equals(className, PopupMenuClass, StringComparison.Ordinal))
-        {
-            return false;
-        }
+    private const int ObjIdWindow = 0;
 
-        return isTopmost || eventType == foregroundEventType;
-    }
+    public static bool ShouldIgnoreEvent(
+        bool suspended, int objectId, IntPtr window, IReadOnlyList<IntPtr> ownWindows, uint eventThread, uint ownerThread) =>
+        suspended
+        || objectId != ObjIdWindow
+        || window == IntPtr.Zero
+        || (ownerThread != 0 && eventThread == ownerThread)
+        || ownWindows.Contains(window);
+
+    public static bool ShouldIgnoreWindow(IntPtr window, IntPtr rootWindow, string? className) =>
+        rootWindow != window || string.Equals(className, PopupMenuClass, StringComparison.Ordinal);
 }
 
 /// <summary>
@@ -308,7 +294,6 @@ public sealed class TopmostKeeper : IDisposable
 {
     private const uint EventSystemForegroundId = 0x0003;
     private const uint EventObjectShow = 0x8002;
-    private const int ObjIdWindow = 0;
     private const uint GaRoot = 2;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
@@ -374,15 +359,13 @@ public sealed class TopmostKeeper : IDisposable
 
     private void OnEvent(IntPtr hook, uint eventType, IntPtr window, int objectId, int childId, uint thread, uint time)
     {
-        if (_suspendDepth > 0 || objectId != ObjIdWindow || window == IntPtr.Zero || thread == _ownerThread || _windows.Contains(window))
+        if (TopmostPolicy.ShouldIgnoreEvent(IsSuspended, objectId, window, _windows, thread, _ownerThread)
+            || TopmostPolicy.ShouldIgnoreWindow(window, GetAncestor(window, GaRoot), ReadClassName(window)))
         {
             return;
         }
 
-        var root = GetAncestor(window, GaRoot);
-        var className = ReadClassName(window);
-        var isTopmost = (GetWindowLongPtrW(window, GwlExStyle).ToInt64() & WsExTopmost) != 0;
-        if (TopmostPolicy.ShouldRaise(_suspendDepth > 0, eventType, EventSystemForegroundId, objectId, window, root, _windows, thread, _ownerThread, className, isTopmost))
+        if ((GetWindowLongPtrW(window, GwlExStyle).ToInt64() & WsExTopmost) != 0 || eventType == EventSystemForegroundId)
         {
             Raise();
         }

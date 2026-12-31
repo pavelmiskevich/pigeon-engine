@@ -13,12 +13,12 @@ internal static class PopupMenuFocus
         bool activatedOwner,
         IntPtr previous,
         IntPtr owner,
-        IntPtr currentForeground,
-        int? chosen) =>
+        IntPtr currentForeground) =>
         activatedOwner
+        && owner != IntPtr.Zero
         && previous != IntPtr.Zero
         && previous != owner
-        && (currentForeground == owner || chosen is not null);
+        && currentForeground == owner;
 }
 
 /// <summary>
@@ -60,7 +60,6 @@ public static class PopupMenu
 
         var previous = GetForegroundWindow();
         var activated = false;
-        int? result = null;
         try
         {
             foreach (var item in items)
@@ -75,19 +74,17 @@ public static class PopupMenu
                 }
             }
 
-            activated = true;
-            SetForegroundWindow(owner);
+            activated = SetForegroundWindow(owner);
             var chosen = TrackPopupMenuEx(menu, TpmRightButton | TpmReturnCmd | TpmNoNotify, x, y, owner, IntPtr.Zero);
 
             // Иначе повторное меню закрывается сразу (известная особенность TrackPopupMenu).
             PostMessageW(owner, WmNull, IntPtr.Zero, IntPtr.Zero);
-            result = chosen > 0 ? chosen : null;
-            return result;
+            return chosen > 0 ? chosen : null;
         }
         finally
         {
             DestroyMenu(menu);
-            if (PopupMenuFocus.ShouldRestore(activated, previous, owner, GetForegroundWindow(), result))
+            if (PopupMenuFocus.ShouldRestore(activated, previous, owner, GetForegroundWindow()))
             {
                 SetForegroundWindow(previous);
             }

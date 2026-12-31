@@ -5,8 +5,6 @@ namespace Pigeon.Desktop.Tests;
 /// <summary>Правила TopmostKeeper и восстановления фокуса PopupMenu (#114).</summary>
 public sealed class OverlayPopupTests
 {
-    private const uint EventSystemForeground = 0x0003;
-    private const uint EventObjectShow = 0x8002;
     private static readonly IntPtr Pigeon = new(0x100);
     private static readonly IntPtr Shadow = new(0x200);
     private static readonly IntPtr External = new(0x300);
@@ -14,106 +12,59 @@ public sealed class OverlayPopupTests
     private static readonly IntPtr[] Own = [Shadow, Pigeon];
 
     [Fact]
-    public void TopmostPolicy_IgnoresPopupMenuClass_EvenWhenTopmost()
+    public void TopmostPolicy_IgnoresPopupMenusAndChildWindows()
     {
-        Assert.False(TopmostPolicy.ShouldRaise(
-            suspended: false,
-            eventType: EventObjectShow,
-            foregroundEventType: EventSystemForeground,
-            objectId: 0,
-            window: External,
-            rootWindow: External,
-            ownWindows: Own,
-            eventThread: 2,
-            ownerThread: 1,
-            className: TopmostPolicy.PopupMenuClass,
-            isTopmost: true));
+        Assert.True(TopmostPolicy.ShouldIgnoreWindow(External, External, "#32768"));
+        Assert.True(TopmostPolicy.ShouldIgnoreWindow(External, Other, "Toast"));
+        Assert.False(TopmostPolicy.ShouldIgnoreWindow(External, External, "Toast"));
     }
 
     [Fact]
-    public void TopmostPolicy_IgnoresOwnThreadWindows()
+    public void TopmostPolicy_IgnoresOwnThreadAndWindows()
     {
-        Assert.False(TopmostPolicy.ShouldRaise(
-            suspended: false,
-            eventType: EventObjectShow,
-            foregroundEventType: EventSystemForeground,
-            objectId: 0,
-            window: External,
-            rootWindow: External,
-            ownWindows: Own,
-            eventThread: 42,
-            ownerThread: 42,
-            className: "CustomPopup",
-            isTopmost: true));
+        Assert.True(TopmostPolicy.ShouldIgnoreEvent(false, 0, External, Own, 42, 42));
+        Assert.True(TopmostPolicy.ShouldIgnoreEvent(false, 0, Pigeon, Own, 2, 1));
+        Assert.False(TopmostPolicy.ShouldIgnoreEvent(false, 0, External, Own, 2, 1));
     }
 
     [Fact]
     public void TopmostPolicy_IgnoresEventsWhileSuspended()
     {
-        Assert.False(TopmostPolicy.ShouldRaise(
-            suspended: true,
-            eventType: EventObjectShow,
-            foregroundEventType: EventSystemForeground,
-            objectId: 0,
-            window: External,
-            rootWindow: External,
-            ownWindows: Own,
-            eventThread: 2,
-            ownerThread: 1,
-            className: "Toast",
-            isTopmost: true));
-
-        Assert.False(TopmostPolicy.ShouldRaise(
-            suspended: true,
-            eventType: EventSystemForeground,
-            foregroundEventType: EventSystemForeground,
-            objectId: 0,
-            window: External,
-            rootWindow: External,
-            ownWindows: Own,
-            eventThread: 2,
-            ownerThread: 1,
-            className: "Notepad",
-            isTopmost: false));
+        Assert.True(TopmostPolicy.ShouldIgnoreEvent(true, 0, External, Own, 2, 1));
     }
 
     [Fact]
-    public void TopmostPolicy_IgnoresOwnWindows_ChildObjects_AndNonRootWindows()
+    public void TopmostPolicy_IgnoresChildObjectsAndMissingWindows()
     {
-        Assert.False(TopmostPolicy.ShouldRaise(false, EventObjectShow, EventSystemForeground, 0, Pigeon, Pigeon, Own, 2, 1, "PigeonOverlay", true));
-        Assert.False(TopmostPolicy.ShouldRaise(false, EventObjectShow, EventSystemForeground, 1, External, External, Own, 2, 1, "Toast", true));
-        Assert.False(TopmostPolicy.ShouldRaise(false, EventObjectShow, EventSystemForeground, 0, External, Other, Own, 2, 1, "Toast", true));
-        Assert.False(TopmostPolicy.ShouldRaise(false, EventObjectShow, EventSystemForeground, 0, IntPtr.Zero, IntPtr.Zero, Own, 2, 1, "Toast", true));
+        Assert.True(TopmostPolicy.ShouldIgnoreEvent(false, 1, External, Own, 2, 1));
+        Assert.True(TopmostPolicy.ShouldIgnoreEvent(false, 0, IntPtr.Zero, Own, 2, 1));
     }
 
     [Fact]
-    public void TopmostPolicy_RaisesForExternalTopmostOrForegroundWindow()
+    public void PopupMenuFocus_RestoresPreviousWhenOwnerRemainsForeground()
     {
-        Assert.True(TopmostPolicy.ShouldRaise(false, EventObjectShow, EventSystemForeground, 0, External, External, Own, 2, 1, "Toast", true));
-        Assert.True(TopmostPolicy.ShouldRaise(false, EventSystemForeground, EventSystemForeground, 0, External, External, Own, 2, 1, "Notepad", false));
-        Assert.False(TopmostPolicy.ShouldRaise(false, EventObjectShow, EventSystemForeground, 0, External, External, Own, 2, 1, "Notepad", false));
+        Assert.True(PopupMenuFocus.ShouldRestore(true, External, Pigeon, Pigeon));
     }
 
     [Fact]
-    public void PopupMenuFocus_RestoresPreviousWhenOwnerRemainsForegroundOrItemChosen()
+    public void PopupMenuFocus_DoesNotRestoreAfterSwitchRegardlessOfMenuResult()
     {
-        Assert.True(PopupMenuFocus.ShouldRestore(activatedOwner: true, previous: External, owner: Pigeon, currentForeground: Pigeon, chosen: null));
-        Assert.True(PopupMenuFocus.ShouldRestore(activatedOwner: true, previous: External, owner: Pigeon, currentForeground: Pigeon, chosen: 1));
-        Assert.True(PopupMenuFocus.ShouldRestore(activatedOwner: true, previous: External, owner: Pigeon, currentForeground: Other, chosen: 2));
+        Assert.False(PopupMenuFocus.ShouldRestore(true, External, Pigeon, Other));
+        Assert.False(PopupMenuFocus.ShouldRestore(true, External, Pigeon, IntPtr.Zero));
     }
 
     [Fact]
-    public void PopupMenuFocus_DoesNotStealFocusWhenDismissedByClickingAnotherWindow()
+    public void PopupMenuFocus_DoesNotRestoreWhenActivationFailed()
     {
-        Assert.False(PopupMenuFocus.ShouldRestore(activatedOwner: true, previous: External, owner: Pigeon, currentForeground: Other, chosen: null));
+        Assert.False(PopupMenuFocus.ShouldRestore(false, External, Pigeon, Pigeon));
     }
 
     [Fact]
-    public void PopupMenuFocus_DoesNotRestoreWhenOwnerWasNeverActivatedOrPreviousMatchesOwner()
+    public void PopupMenuFocus_DoesNotRestoreWhenPreviousWindowIsMissingOrMatchesOwner()
     {
-        Assert.False(PopupMenuFocus.ShouldRestore(activatedOwner: false, previous: External, owner: Pigeon, currentForeground: Pigeon, chosen: null));
-        Assert.False(PopupMenuFocus.ShouldRestore(activatedOwner: true, previous: IntPtr.Zero, owner: Pigeon, currentForeground: Pigeon, chosen: 1));
-        Assert.False(PopupMenuFocus.ShouldRestore(activatedOwner: true, previous: Pigeon, owner: Pigeon, currentForeground: Pigeon, chosen: 1));
+        Assert.False(PopupMenuFocus.ShouldRestore(true, IntPtr.Zero, Pigeon, Pigeon));
+        Assert.False(PopupMenuFocus.ShouldRestore(true, Pigeon, Pigeon, Pigeon));
+        Assert.False(PopupMenuFocus.ShouldRestore(true, External, IntPtr.Zero, IntPtr.Zero));
     }
 
     [Fact]
