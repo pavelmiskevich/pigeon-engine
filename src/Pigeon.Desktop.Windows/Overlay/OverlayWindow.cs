@@ -90,10 +90,10 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>Пиксели окна: BGRA, premultiplied alpha, строка — <c>Width × 4</c> байт.</summary>
     public IntPtr Bits { get; private set; }
 
-    public bool IsShown { get; private set; }
-
-    /// <summary>Код ошибки Win32 последнего неудачного <see cref="Present"/>; 0 — ошибок не было или нет буфера.</summary>
+    /// <summary>Код ошибки Win32 при последнем вызове <see cref="Present"/>. Ноль означает успех или отсутствие буфера.</summary>
     public int LastPresentError { get; private set; }
+
+    public bool IsShown { get; private set; }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
     public void EnsureSize(int width, int height)
