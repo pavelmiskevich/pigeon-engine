@@ -60,7 +60,7 @@ public sealed record FootingGone(DisplacementReason Reason) : LocomotionEvent;
 /// <param name="WalkSpeed">Скорость шага: длина шага рисунка × размер на экране / цикл walk (ADR-0023).</param>
 /// <param name="SizeOnScreen">Логический пиксель рисунка на экране при масштабе 100 %.</param>
 public sealed record LocomotionSettings(
-    double WalkSpeed = 20,
+    double WalkSpeed = 26 * 0.62 / 0.792,
     double FlySpeed = 300,
     double SizeOnScreen = 0.62,
     double EdgeMargin = 60)
@@ -71,7 +71,7 @@ public sealed record LocomotionSettings(
 
     public TimeSpan Land { get; init; } = TimeSpan.FromMilliseconds(330);
 
-    public TimeSpan Hop { get; init; } = TimeSpan.FromMilliseconds(400);
+    public TimeSpan Hop { get; init; } = TimeSpan.FromMilliseconds(396);
 
     /// <summary>Сколько голубь клюёт на месте исследования, прежде чем сказать «готово».</summary>
     public TimeSpan ExploreDwell { get; init; } = TimeSpan.FromSeconds(3);

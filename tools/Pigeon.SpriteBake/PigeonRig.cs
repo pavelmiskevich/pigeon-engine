@@ -32,7 +32,6 @@ internal static class PigeonRig
 {
     public const float Ground = 146;
     public const float Stride = 26;
-    public const float WalkCycle = 0.8f;
 
     // Тень на земле: эллипс с радиальным градиентом, сплющенный по вертикали.
     public const float ShadowX = 118;

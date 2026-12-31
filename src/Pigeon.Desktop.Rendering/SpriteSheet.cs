@@ -44,6 +44,9 @@ public sealed class SpriteSheet : IDisposable
 
     public IReadOnlyList<SpriteFrame> Frames { get; }
 
+    /// <summary>Полная длительность клипа по кадрам листа.</summary>
+    public TimeSpan Duration => TimeSpan.FromMilliseconds(Frames.Sum(f => (long)f.DurationMs));
+
     public PigeonMetrics Metrics { get; }
 
     public SKImage Image { get; }

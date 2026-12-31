@@ -38,7 +38,7 @@ public sealed class LocomotionTests
         Assert.All(run.Bodies, b => Assert.Equal(1516, b.Y));
         var walking = run.Bodies.Zip(run.Bodies.Skip(1)).Where(p => p.First.Gait == Gait.Walk && p.Second.Gait == Gait.Walk).ToList();
         Assert.NotEmpty(walking);
-        Assert.All(walking, p => Assert.InRange(Math.Abs(p.Second.X - p.First.X) / Frame.TotalSeconds, 0, (20 * 1.75) + 0.01));
+        Assert.All(walking, p => Assert.InRange(Math.Abs(p.Second.X - p.First.X) / Frame.TotalSeconds, 0, (LocomotionSettings.Default.WalkSpeed * 1.75) + 0.01));
         var (first, last) = (walking[0].First, walking[^1].Second);
         Assert.True(last.Walked > first.Walked);
     }
