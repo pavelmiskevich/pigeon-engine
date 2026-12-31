@@ -280,6 +280,102 @@ public sealed class LocomotionTests
         Assert.NotEqual(x, locomotion.Body.X, 1e-9);
     }
 
+    [Fact]
+    public void ShrinkingMonitorDuringExplore_ClampsWalkTargetAndCompletesWithoutBounce()
+    {
+        var wide = new MonitorState(FakeDesktop.Laptop, new(0, 0, 3000, 1600), new(0, 0, 3000, 1600), 1.0, true);
+        var narrow = wide with { Bounds = new(0, 0, 1280, 1600), WorkArea = new(0, 0, 1280, 1600) };
+        var desktop = new FakeDesktop { Topology = new DesktopTopology([wide], [], TaskbarsKnown: false) };
+        var world = new DesktopWorld(desktop, FakeDesktop.FullProbe());
+        world.Refresh();
+        var locomotion = new DesktopLocomotion(world, new Pcg32(42, 55));
+
+        var step = TimeSpan.FromMilliseconds(100);
+        var now = TimeSpan.Zero;
+        locomotion.Update(now);
+        var target = DesktopWorld.IdOf(world.HomeSurface(FakeDesktop.Laptop)!.Key);
+        locomotion.Execute(IntentKind.Explore, target, 1);
+
+        for (var i = 0; i < 10 && locomotion.Body.Gait != Gait.Walk; i++)
+        {
+            now += step;
+            locomotion.Update(now);
+        }
+
+        Assert.Equal(Gait.Walk, locomotion.Body.Gait);
+
+        desktop.Topology = new DesktopTopology([narrow], [], TaskbarsKnown: false);
+        var events = new List<LocomotionEvent>(locomotion.OnWorldChanged(world.Refresh(), now));
+        var lastRefresh = now;
+        var deadline = now + TimeSpan.FromSeconds(120);
+
+        while (now < deadline && !events.OfType<ActionReported>().Any())
+        {
+            now += step;
+            events.AddRange(locomotion.Update(now));
+            Assert.InRange(locomotion.Body.X, 60, 1220);
+
+            if (now - lastRefresh >= TimeSpan.FromSeconds(2))
+            {
+                lastRefresh = now;
+                events.AddRange(locomotion.OnWorldChanged(world.Refresh(), now));
+                Assert.InRange(locomotion.Body.X, 60, 1220);
+            }
+        }
+
+        Assert.Equal([new ActionReported(IntentKind.Explore, 1, ActionOutcome.Completed)], events.OfType<ActionReported>());
+        Assert.True(now < deadline);
+    }
+
+    [Fact]
+    public void ShrinkingMonitorWithInterjectedHop_ClampsQueuedWalkStepToo()
+    {
+        var wide = new MonitorState(FakeDesktop.Laptop, new(0, 0, 3000, 1600), new(0, 0, 3000, 1600), 1.0, true);
+        var narrow = wide with { Bounds = new(0, 0, 1280, 1600), WorkArea = new(0, 0, 1280, 1600) };
+        var desktop = new FakeDesktop { Topology = new DesktopTopology([wide], [], TaskbarsKnown: false) };
+        var world = new DesktopWorld(desktop, FakeDesktop.FullProbe());
+        world.Refresh();
+        var locomotion = new DesktopLocomotion(world, new Pcg32(42, 55));
+
+        var step = TimeSpan.FromMilliseconds(100);
+        var now = TimeSpan.Zero;
+        locomotion.Update(now);
+        var target = DesktopWorld.IdOf(world.HomeSurface(FakeDesktop.Laptop)!.Key);
+        locomotion.Execute(IntentKind.Explore, target, 2);
+
+        now += step;
+        locomotion.Update(now);
+        Assert.Equal(Gait.Walk, locomotion.Body.Gait);
+
+        // Тычок перекладывает активный WalkStep в очередь за HopStep.
+        locomotion.Flinch();
+        now += step;
+        locomotion.Update(now);
+        Assert.Equal(Gait.Hop, locomotion.Body.Gait);
+
+        desktop.Topology = new DesktopTopology([narrow], [], TaskbarsKnown: false);
+        var events = new List<LocomotionEvent>(locomotion.OnWorldChanged(world.Refresh(), now));
+        var lastRefresh = now;
+        var deadline = now + TimeSpan.FromSeconds(120);
+
+        while (now < deadline && !events.OfType<ActionReported>().Any())
+        {
+            now += step;
+            events.AddRange(locomotion.Update(now));
+            Assert.InRange(locomotion.Body.X, 60, 1220);
+
+            if (now - lastRefresh >= TimeSpan.FromSeconds(2))
+            {
+                lastRefresh = now;
+                events.AddRange(locomotion.OnWorldChanged(world.Refresh(), now));
+                Assert.InRange(locomotion.Body.X, 60, 1220);
+            }
+        }
+
+        Assert.Equal([new ActionReported(IntentKind.Explore, 2, ActionOutcome.Completed)], events.OfType<ActionReported>());
+        Assert.True(now < deadline);
+    }
+
     private static AffordanceId Territory(DesktopWorld world) =>
         world.Current().Single(a => a.Kind == AffordanceKind.TerritoryZone).Id;
 
