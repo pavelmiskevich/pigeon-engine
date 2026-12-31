@@ -28,6 +28,7 @@
     <Project Path="tests/Pigeon.Core.Tests/Pigeon.Core.Tests.csproj" />
     <Project Path="tests/Pigeon.Desktop.Rendering.Tests/Pigeon.Desktop.Rendering.Tests.csproj" />
     <Project Path="tests/Pigeon.Desktop.Tests/Pigeon.Desktop.Tests.csproj" />
+    <Project Path="tests/Pigeon.Desktop.Windows.Tests/Pigeon.Desktop.Windows.Tests.csproj" />
     <Project Path="tests/Pigeon.Persistence.CrashWriter/Pigeon.Persistence.CrashWriter.csproj" />
     <Project Path="tests/Pigeon.Persistence.Tests/Pigeon.Persistence.Tests.csproj" />
     <Project Path="tests/Pigeon.Probe.Tests/Pigeon.Probe.Tests.csproj" />
