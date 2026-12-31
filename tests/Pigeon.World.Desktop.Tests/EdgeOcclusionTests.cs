@@ -190,17 +190,24 @@ public sealed class EdgeOcclusionTests
         Assert.Equal([new EdgeSpan(100, 900)], spans);
     }
 
-    /// <summary>Бюджет S0.4: все кромки 50 окон — не дольше 1 мс.</summary>
     [Fact]
+    public void FiftyWindows_AllEdgesProducesValidSpans()
+    {
+        var windows = FiftySampleWindows();
+
+        var first = AllEdges(windows);
+        var second = AllEdges(windows);
+
+        Assert.True(first > 0);
+        Assert.Equal(first, second);
+    }
+
+    /// <summary>Бюджет S0.4: все кромки 50 окон — не дольше 1 мс (запускается последовательно через tools/ci/timing-budget.sh).</summary>
+    [Fact(Explicit = true)]
+    [Trait("Category", "TimingBudget")]
     public void FiftyWindows_AllEdgesUnderOneMillisecond()
     {
-        var random = new Random(1);
-        var windows = Enumerable.Range(0, 50).Select(_ =>
-        {
-            var x = random.Next(0, 1700);
-            var y = random.Next(80, 900);
-            return new PixelBox(x, y, x + random.Next(200, 900), y + random.Next(150, 600));
-        }).ToArray();
+        var windows = FiftySampleWindows();
 
         for (var warm = 0; warm < 200; warm++)
         {
@@ -216,6 +223,17 @@ public sealed class EdgeOcclusionTests
 
         var perRun = Stopwatch.GetElapsedTime(started) / runs;
         Assert.True(perRun < TimeSpan.FromMilliseconds(1), $"Все кромки 50 окон: {perRun.TotalMilliseconds:0.000} мс.");
+    }
+
+    private static PixelBox[] FiftySampleWindows()
+    {
+        var random = new Random(1);
+        return Enumerable.Range(0, 50).Select(_ =>
+        {
+            var x = random.Next(0, 1700);
+            var y = random.Next(80, 900);
+            return new PixelBox(x, y, x + random.Next(200, 900), y + random.Next(150, 600));
+        }).ToArray();
     }
 
     private static int AllEdges(PixelBox[] windows)
