@@ -28,13 +28,7 @@ var scenarios = ScenarioCatalog.All.Take(options.Limit).ToList();
 
 if (options.ReportOnly)
 {
-    var loaded = File.ReadLines(resultsPath)
-        .Where(l => l.Length > 0)
-        .Select(l => JsonSerializer.Deserialize<ProbeRecord>(l, ProbeJson.Lines)!)
-        .ToList();
-    File.WriteAllText(summaryPath, Report.Build(loaded));
-    Console.WriteLine($"summary: {summaryPath}");
-    return 0;
+    return ReportOnlyRunner.Run(resultsPath, summaryPath, Console.Out, Console.Error);
 }
 
 // Сборка запросов и проверка privacy-фильтра — до любого обращения к сети.
@@ -49,7 +43,7 @@ foreach (var scenario in scenarios)
         RequestBuilder.AssertNoRawContext(scenario, json);
         if (scenario.Archetype.Key == "balanced")
         {
-            File.WriteAllText(Path.Combine(requestsDirectory, $"{scenario.Situation.Key}.{Name(variant)}.json"), json + "\n");
+            File.WriteAllText(Path.Combine(requestsDirectory, $"{scenario.Situation.Key}.{ProbeRecords.Name(variant)}.json"), json + "\n");
         }
     }
 }
@@ -81,7 +75,7 @@ File.WriteAllText(Path.Combine(options.OutputDirectory, "run.json"), new JsonObj
     ["runner_os"] = Environment.GetEnvironmentVariable("RUNNER_OS") ?? Environment.OSVersion.Platform.ToString(),
     ["runner_arch"] = Environment.GetEnvironmentVariable("RUNNER_ARCH") ?? System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
     ["models"] = new JsonArray([.. options.Models.Select(m => (JsonNode?)m)]),
-    ["variants"] = new JsonArray([.. options.Variants.Select(v => (JsonNode?)Name(v))]),
+    ["variants"] = new JsonArray([.. options.Variants.Select(v => (JsonNode?)ProbeRecords.Name(v))]),
     ["repeat"] = options.Repeat,
     ["timeout_s"] = options.Timeout.TotalSeconds,
     ["scenarios"] = scenarios.Count,
@@ -109,7 +103,7 @@ await using (var results = new StreamWriter(resultsPath, append: false))
 
                     var request = RequestBuilder.Build(model, scenario, variant);
                     var call = await client.SendAsync(request, options.Timeout, cancel.Token);
-                    var record = ToRecord(records.Count, model, variant, scenario, repetition, call);
+                    var record = ProbeRecords.ToRecord(records.Count, model, variant, scenario, repetition, call);
                     records.Add(record);
                     await results.WriteLineAsync(JsonSerializer.Serialize(record, ProbeJson.Lines));
                     await results.FlushAsync();
@@ -135,56 +129,6 @@ File.WriteAllText(summaryPath, Report.Build(records));
 Console.WriteLine($"summary: {summaryPath}");
 return 0;
 
-static ProbeRecord ToRecord(int index, string model, RequestVariant variant, Scenario scenario, int repetition, CallResult call)
-{
-    var record = new ProbeRecord
-    {
-        Index = index,
-        Model = model,
-        Variant = Name(variant),
-        Archetype = scenario.Archetype.Key,
-        Situation = scenario.Situation.Key,
-        Repetition = repetition,
-        Outcome = call.Outcome switch
-        {
-            CallOutcome.Ok => Outcomes.Ok,
-            CallOutcome.RateLimited => Outcomes.RateLimited,
-            CallOutcome.Timeout => Outcomes.Timeout,
-            CallOutcome.Network => Outcomes.Network,
-            _ => Outcomes.HttpError,
-        },
-        HttpStatus = call.HttpStatus,
-        LatencyMs = Math.Round(call.Latency.TotalMilliseconds, 1),
-        Error = call.Outcome == CallOutcome.Ok ? null : Truncate(call.Body),
-    };
-
-    if (call.Outcome != CallOutcome.Ok)
-    {
-        return record;
-    }
-
-    try
-    {
-        var parsed = ResponseParser.Parse(call.Body, scenario);
-        return record with
-        {
-            ModelSnapshot = parsed.ModelSnapshot,
-            Provider = parsed.Provider,
-            InputTokens = parsed.InputTokens,
-            Cost = parsed.Cost,
-            Choice = parsed.Choice,
-            Probabilities = parsed.Probabilities,
-            Confidence = parsed.Confidence,
-            React = parsed.React,
-            Remember = parsed.Remember,
-        };
-    }
-    catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException)
-    {
-        return record with { Outcome = Outcomes.Schema, Error = Truncate($"{ex.Message} | {call.Body}") };
-    }
-}
-
 // Ответы с ошибками для контрактных тестов: формат ошибок Decisions API тоже часть контракта.
 static async Task RunErrorProbesAsync(DecisionsClient client, ProbeOptions options, FixtureWriter fixtures, CancellationToken cancellationToken)
 {
@@ -209,9 +153,115 @@ static async Task RunErrorProbesAsync(DecisionsClient client, ProbeOptions optio
     fixtures.Write(model, "error-unauthorized", unauthorized, await badKey.SendAsync(unauthorized, options.Timeout, cancellationToken));
 }
 
-static string Name(RequestVariant variant) => variant.ToString().ToLowerInvariant();
+internal static class ReportOnlyRunner
+{
+    public static int Run(string resultsPath, string summaryPath, TextWriter stdout, TextWriter stderr)
+    {
+        if (!File.Exists(resultsPath))
+        {
+            stderr.WriteLine($"Файл результатов не найден: {resultsPath}.");
+            return 2;
+        }
 
-static string Truncate(string text) => text.Length > 2000 ? text[..2000] + "…" : text;
+        var loaded = new List<ProbeRecord>();
+        var corrupted = 0;
+        var lineNumber = 0;
+
+        foreach (var line in File.ReadLines(resultsPath))
+        {
+            lineNumber++;
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            try
+            {
+                var record = JsonSerializer.Deserialize<ProbeRecord>(line, ProbeJson.Lines);
+                if (record is null)
+                {
+                    corrupted++;
+                    stderr.WriteLine($"Строка {lineNumber} повреждена: пустой объект JSON.");
+                    continue;
+                }
+
+                loaded.Add(record);
+            }
+            catch (JsonException ex)
+            {
+                corrupted++;
+                stderr.WriteLine($"Строка {lineNumber} повреждена: {ex.Message}");
+            }
+        }
+
+        var directory = Path.GetDirectoryName(summaryPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllText(summaryPath, Report.Build(loaded));
+        stdout.WriteLine($"summary: {summaryPath}");
+        return corrupted > 0 ? 1 : 0;
+    }
+}
+
+internal static class ProbeRecords
+{
+    public static ProbeRecord ToRecord(int index, string model, RequestVariant variant, Scenario scenario, int repetition, CallResult call)
+    {
+        var record = new ProbeRecord
+        {
+            Index = index,
+            Model = model,
+            Variant = Name(variant),
+            Archetype = scenario.Archetype.Key,
+            Situation = scenario.Situation.Key,
+            Repetition = repetition,
+            Outcome = call.Outcome switch
+            {
+                CallOutcome.Ok => Outcomes.Ok,
+                CallOutcome.RateLimited => Outcomes.RateLimited,
+                CallOutcome.Timeout => Outcomes.Timeout,
+                CallOutcome.Network => Outcomes.Network,
+                _ => Outcomes.HttpError,
+            },
+            HttpStatus = call.HttpStatus,
+            LatencyMs = Math.Round(call.Latency.TotalMilliseconds, 1),
+            Error = call.Outcome == CallOutcome.Ok ? null : Truncate(call.Body),
+        };
+
+        if (call.Outcome != CallOutcome.Ok)
+        {
+            return record;
+        }
+
+        try
+        {
+            var parsed = ResponseParser.Parse(call.Body, scenario);
+            return record with
+            {
+                ModelSnapshot = parsed.ModelSnapshot,
+                Provider = parsed.Provider,
+                InputTokens = parsed.InputTokens,
+                Cost = parsed.Cost,
+                Choice = parsed.Choice,
+                Probabilities = parsed.Probabilities,
+                Confidence = parsed.Confidence,
+                React = parsed.React,
+                Remember = parsed.Remember,
+            };
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException)
+        {
+            return record with { Outcome = Outcomes.Schema, Error = Truncate($"{ex.Message} | {call.Body}") };
+        }
+    }
+
+    public static string Name(RequestVariant variant) => variant.ToString().ToLowerInvariant();
+
+    private static string Truncate(string text) => text.Length > 2000 ? text[..2000] + "…" : text;
+}
 
 internal sealed record ProbeOptions(
     string OutputDirectory,
