@@ -527,7 +527,7 @@ public sealed class PigeonSimulation
         var choice = decision.Choice;
         var duration = _brain.Config.Find(choice.Intent) is null ? _options.Step : _brain.PlanDuration(choice.Intent, _decisionRandom);
         var place = choice.Target is { } target ? _affordances.FirstOrDefault(a => a.Id == target)?.PlaceKey : null;
-        Pigeon.StartIntent(choice.Intent, choice.Target, place, tick, tick + Math.Max(1, TicksOf(duration)));
+        Pigeon.StartIntent(choice.Intent, choice.Target, place, tick, AddTicksSaturating(tick, Math.Max(1, TicksOf(duration))));
         if (choice.Intent == IntentKind.Sleep)
         {
             Chronicle(LifeEventKind.FirstSleep, null, tick);
@@ -616,11 +616,26 @@ public sealed class PigeonSimulation
         var cooldown = _brain.CooldownOf(intent);
         if (cooldown > TimeSpan.Zero)
         {
-            _cooldowns.Start(intent, tick + TicksOf(cooldown));
+            _cooldowns.Start(intent, AddTicksSaturating(tick, TicksOf(cooldown)));
         }
     }
 
-    private long TicksOf(TimeSpan duration) => (duration.Ticks + _options.Step.Ticks - 1) / _options.Step.Ticks;
+    private long TicksOf(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero)
+        {
+            return 0;
+        }
+
+        var ticks = ((Int128)duration.Ticks + _options.Step.Ticks - 1) / _options.Step.Ticks;
+        return ticks > long.MaxValue ? long.MaxValue : (long)ticks;
+    }
+
+    private static long AddTicksSaturating(long tick, long delta)
+    {
+        var sum = (Int128)tick + delta;
+        return sum > long.MaxValue ? long.MaxValue : (long)sum;
+    }
 
     /// <summary>
     /// Значимое событие пересматривает решение раньше минимальной длительности; потерянная цель и

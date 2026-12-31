@@ -141,6 +141,21 @@ public sealed class NeedModelTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Model.CatchUpAbsence(Needs.None, Average, TimeSpan.FromSeconds(-1)));
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void NonFiniteSeconds_AreRejected(double seconds)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model.Advance(Needs.None, Average, NeedEffects.Active, seconds));
+    }
+
+    [Fact]
+    public void NegativeAbsenceSeconds_IsRejected()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model.AbsenceSeconds(TimeSpan.FromSeconds(-1)));
+    }
+
     [Fact]
     public void Dominant_IsTheMostUrgentNeed_FirstOnTies()
     {

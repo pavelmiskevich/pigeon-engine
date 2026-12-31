@@ -163,6 +163,14 @@ public sealed record BehaviorConfig(
             yield return "неизвестное намерение";
         }
 
+        foreach (var target in intent.Targets)
+        {
+            if (!Enum.IsDefined(target))
+            {
+                yield return $"неизвестный тип цели {(int)target}";
+            }
+        }
+
         if (intent.Considerations.Count == 0)
         {
             yield return "нет considerations";
@@ -171,6 +179,17 @@ public sealed record BehaviorConfig(
         for (var i = 0; i < intent.Considerations.Count; i++)
         {
             var consideration = intent.Considerations[i];
+            if (consideration is null)
+            {
+                yield return $"consideration {i + 1} отсутствует";
+                continue;
+            }
+
+            if (!Enum.IsDefined(consideration.Input))
+            {
+                yield return $"consideration {i + 1}: неизвестный вход {(int)consideration.Input}";
+            }
+
             if (consideration.NeedsTarget && !intent.HasTarget)
             {
                 yield return $"consideration {i + 1} ({consideration.Input}) требует цели, а у намерения целей нет";
@@ -220,12 +239,21 @@ public sealed record BehaviorConfig(
             yield return "отрицательный cooldown";
         }
 
+        foreach (var trait in intent.TraitWeights)
+        {
+            if (!Enum.IsDefined(trait.Key))
+            {
+                yield return $"неизвестный трейт {(int)trait.Key}";
+            }
+        }
+
         if (intent.TraitWeights.Any(w => w.Value is < -1.0 or > 1.0 || double.IsNaN(w.Value)))
         {
             yield return "вес трейта вне −1..1";
         }
 
-        if (intent.ArousalWeight is < -1.0 or > 1.0 || intent.ValenceWeight is < -1.0 or > 1.0)
+        if (intent.ArousalWeight is < -1.0 or > 1.0 || double.IsNaN(intent.ArousalWeight)
+            || intent.ValenceWeight is < -1.0 or > 1.0 || double.IsNaN(intent.ValenceWeight))
         {
             yield return "вес настроения вне −1..1";
         }

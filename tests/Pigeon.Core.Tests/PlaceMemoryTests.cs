@@ -146,6 +146,15 @@ public sealed class PlaceMemoryTests
     }
 
     [Fact]
+    public void VisitAndDwell_RejectNegativeTime()
+    {
+        var memory = new PlaceMemory();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => memory.Visit(Taskbar, -1, territory: false));
+        Assert.Throws<ArgumentOutOfRangeException>(() => memory.Dwell(Monitor, -1));
+    }
+
+    [Fact]
     public void YearOfAbsence_IsFiniteAndNonNegative()
     {
         var memory = new PlaceMemory();

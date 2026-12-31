@@ -71,7 +71,10 @@ public sealed record MoodModel
     /// <summary>Настроение через <paramref name="seconds"/> секунд: шаг затухания к цели и обновление стресса.</summary>
     public Mood Advance(Mood mood, Personality personality, Needs needs, NeedModel needModel, double seconds)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(seconds);
+        if (!double.IsFinite(seconds) || seconds < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(seconds), seconds, "Время должно быть конечным и неотрицательным.");
+        }
 
         var target = Target(personality, needs, needModel);
         var k = Math.Min(1.0, seconds / DecaySeconds(personality));

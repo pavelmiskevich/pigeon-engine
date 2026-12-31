@@ -154,6 +154,89 @@ public sealed class DeterminismTests
         Assert.Throws<ArgumentException>(() => PigeonSimulation.Replay(Seed, Options, journal, 20));
     }
 
+    [Fact]
+    public void AffordancesObserved_NullElement_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => new AffordancesObserved([null!]));
+    }
+
+    [Fact]
+    public void Driver_ClockRollbackDoesNotCausePhantomCatchUpOnNextPump()
+    {
+        var clock = new MutableClock(TimeSpan.FromSeconds(10));
+        var simulation = new PigeonSimulation(Seed, Options);
+        var driver = new SimulationDriver(clock, simulation);
+
+        clock.Elapsed = TimeSpan.FromSeconds(9);
+        Assert.Throws<ArgumentOutOfRangeException>(() => driver.Pump());
+
+        clock.Elapsed = TimeSpan.FromMilliseconds(10_200);
+        var result = driver.Pump();
+
+        Assert.Equal(2, result.TicksToRun);
+        Assert.Equal(2, simulation.Tick);
+    }
+
+    [Fact]
+    public void LargeCooldown_SaturatesInsteadOfOverflowing()
+    {
+        var baseBehavior = Pigeon.AI.Behavior.BehaviorConfig.Default;
+        var behavior = baseBehavior with
+        {
+            TopK = 1,
+            Delta = 0.0,
+            Momentum = 0.0,
+            Intents =
+            [
+                baseBehavior.Find(IntentKind.Wander)! with
+                {
+                    Cooldown = TimeSpan.MaxValue,
+                    TraitWeights = [],
+                    ArousalWeight = 0.0,
+                    ValenceWeight = 0.0,
+                    Considerations = [new(Pigeon.AI.Behavior.ConsiderationInput.None, Pigeon.AI.Behavior.ResponseCurve.Constant(0.8))],
+                },
+                baseBehavior.Find(IntentKind.Rest)! with
+                {
+                    TraitWeights = [],
+                    ArousalWeight = 0.0,
+                    ValenceWeight = 0.0,
+                    Considerations = [new(Pigeon.AI.Behavior.ConsiderationInput.None, Pigeon.AI.Behavior.ResponseCurve.Constant(0.4))],
+                },
+            ],
+        };
+        var simulation = new PigeonSimulation(Seed, Options, Personality.Average, behavior);
+        // Новый голубь стартует в Wander с IntentEndsTick == 0, поэтому первый тик завершает его
+        // и запускает StartCooldown(Wander, 1) до выбора следующего намерения.
+        simulation.RunTicks(1);
+
+        var expectedCooldown = simulation.Tick + (long)(((Int128)TimeSpan.MaxValue.Ticks + Options.Step.Ticks - 1) / Options.Step.Ticks);
+        var cooldowns = simulation.CreateSnapshot().Cooldowns;
+        var wanderCooldown = Assert.Single(cooldowns, c => c.Key == IntentKind.Wander);
+        Assert.Equal(expectedCooldown, wanderCooldown.Value);
+        Assert.Equal(IntentKind.Rest, simulation.Pigeon.Intent);
+
+        // При минимальном шаге (1 тик TimeSpan) сумма tick + TicksOf(MaxValue) насыщается на long.MaxValue.
+        var tinyStep = new SimulationOptions(TimeSpan.FromTicks(1), 10, 1);
+        var tinyBehavior = baseBehavior with
+        {
+            Intents =
+            [
+                baseBehavior.Find(IntentKind.Wander)! with { Cooldown = TimeSpan.MaxValue, MinDuration = TimeSpan.FromTicks(1), MaxDuration = TimeSpan.FromTicks(10) },
+            ],
+        };
+        var tinySim = new PigeonSimulation(Seed, tinyStep, Personality.Average, tinyBehavior);
+        tinySim.RunTicks(1);
+
+        var tinyCooldown = Assert.Single(tinySim.CreateSnapshot().Cooldowns, c => c.Key == IntentKind.Wander);
+        Assert.Equal(long.MaxValue, tinyCooldown.Value);
+    }
+
+    private sealed class MutableClock(TimeSpan elapsed) : IClock
+    {
+        public TimeSpan Elapsed { get; set; } = elapsed;
+    }
+
     private static PigeonSimulation Pump(TimeSpan total, Func<TimeSpan> nextFrame)
     {
         var simulation = new PigeonSimulation(Seed, Options);

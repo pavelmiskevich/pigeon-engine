@@ -52,7 +52,10 @@ public sealed record NeedModel
     /// </summary>
     public Needs Advance(Needs needs, Personality personality, NeedEffects effects, double seconds)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(seconds);
+        if (!double.IsFinite(seconds) || seconds < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(seconds), seconds, "Время должно быть конечным и неотрицательным.");
+        }
 
         return needs
             .Change(NeedKind.Fatigue, Delta(effects.Fatigue, FatigueGrowthPerSecond * FatigueFactor(personality), FatigueRecoveryPerSecond) * seconds)
@@ -80,6 +83,7 @@ public sealed record NeedModel
     /// <summary>Сколько секунд отсутствия досчитывается: целые секунды, не больше лимита.</summary>
     public long AbsenceSeconds(TimeSpan away)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(away, TimeSpan.Zero);
         var counted = away < AbsenceCatchUpLimit ? away : AbsenceCatchUpLimit;
         return counted.Ticks / TimeSpan.TicksPerSecond;
     }

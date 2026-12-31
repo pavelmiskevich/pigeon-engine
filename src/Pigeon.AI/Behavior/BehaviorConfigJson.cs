@@ -113,6 +113,12 @@ public static class BehaviorConfigJson
                 continue;
             }
 
+            if (intent is null)
+            {
+                problems.Add($"{kind}: описание намерения отсутствует");
+                continue;
+            }
+
             definitions.Add(ToDefinition(kind, intent, problems));
         }
 
@@ -131,7 +137,7 @@ public static class BehaviorConfigJson
         var targets = new List<AffordanceKind>();
         foreach (var target in dto.Targets ?? [])
         {
-            if (TryParseEnum<AffordanceKind>(target, out var affordance))
+            if (target is not null && TryParseEnum<AffordanceKind>(target, out var affordance))
             {
                 targets.Add(affordance);
             }
@@ -144,6 +150,12 @@ public static class BehaviorConfigJson
         var considerations = new List<Consideration>();
         foreach (var c in dto.Considerations ?? [])
         {
+            if (c is null)
+            {
+                problems.Add($"{prefix}consideration не может быть null");
+                continue;
+            }
+
             var input = ConsiderationInput.None;
             if (c.Input is not null && !Inputs.TryGetValue(c.Input, out input))
             {
@@ -221,7 +233,7 @@ internal sealed class BehaviorDto
 {
     public SelectionDto? Selection { get; set; }
 
-    public Dictionary<string, IntentDto>? Intents { get; set; }
+    public Dictionary<string, IntentDto?>? Intents { get; set; }
 }
 
 internal sealed class SelectionDto
@@ -237,9 +249,9 @@ internal sealed class SelectionDto
 
 internal sealed class IntentDto
 {
-    public string[]? Targets { get; set; }
+    public string?[]? Targets { get; set; }
 
-    public ConsiderationDto[]? Considerations { get; set; }
+    public ConsiderationDto?[]? Considerations { get; set; }
 
     public Dictionary<string, double>? Traits { get; set; }
 
