@@ -85,7 +85,9 @@ public sealed record SimulationSnapshot(
             []);
     }
 
-    public void Validate()
+    public void Validate() => ValidateAndRestore();
+
+    internal (PigeonState Pigeon, RandomStreams Streams, IntentCooldowns Cooldowns, IReadOnlyList<Affordance> Affordances) ValidateAndRestore()
     {
         if (FormatVersion != CurrentFormatVersion)
         {
@@ -106,10 +108,10 @@ public sealed record SimulationSnapshot(
         ArgumentOutOfRangeException.ThrowIfNegative(Pigeon.IntentStartedTick);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Pigeon.IntentStartedTick, Tick);
 
-        _ = PigeonState.FromSnapshot(Pigeon);
-        _ = Common.Randomness.RandomStreams.Restore(Seed, RandomStreams);
-        _ = IntentCooldowns.Restore(Cooldowns);
-        _ = new AffordancesObserved(Affordances);
+        var pigeon = PigeonState.FromSnapshot(Pigeon);
+        var streams = Common.Randomness.RandomStreams.Restore(Seed, RandomStreams);
+        var cooldowns = IntentCooldowns.Restore(Cooldowns);
+        var observed = new AffordancesObserved(Affordances);
 
         long previousTick = Tick;
         var hasPrevious = false;
@@ -133,5 +135,7 @@ public sealed record SimulationSnapshot(
             previousTick = entry.Tick;
             hasPrevious = true;
         }
+
+        return (pigeon, streams, cooldowns, observed.Affordances);
     }
 }

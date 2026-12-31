@@ -46,6 +46,41 @@ public sealed class SnapshotTests
         Assert.Equal(original.ComputeStateHash(), restored.ComputeStateHash());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PartialReplay_SubmitProducesAValidSnapshotAndRunsOnTheNextTick(bool fromSnapshot)
+    {
+        JournalEntry[] journal = [new(10, new UserPoked())];
+        var simulation = fromSnapshot
+            ? PigeonSimulation.ReplayFrom(new PigeonSimulation(Seed, Options).CreateSnapshot(), journal, 3)
+            : PigeonSimulation.Replay(Seed, Options, journal, 3);
+        simulation.Submit(new UserPetted());
+        var restored = PigeonSimulation.Restore(simulation.CreateSnapshot());
+        restored.RunTicks(1);
+
+        Assert.Equal(new JournalEntry(4, new UserPetted()), Assert.Single(restored.Journal));
+    }
+
+    [Fact]
+    public void RestoredFutureInputs_SubmitKeepsEqualTicksInArrivalOrder()
+    {
+        var snapshot = new PigeonSimulation(Seed, Options).CreateSnapshot() with
+        {
+            Pending = [new JournalEntry(1, new UserPoked()), new JournalEntry(10, new UserPetted())],
+        };
+        var simulation = PigeonSimulation.Restore(snapshot);
+        simulation.Submit(new UserPetted());
+        simulation.Submit(new UserPoked());
+        var restored = PigeonSimulation.Restore(simulation.CreateSnapshot());
+        restored.RunTicks(10);
+
+        Assert.Equal(
+            [new JournalEntry(1, new UserPoked()), new JournalEntry(1, new UserPetted()),
+             new JournalEntry(1, new UserPoked()), new JournalEntry(10, new UserPetted())],
+            restored.Journal);
+    }
+
     [Fact]
     public void NewPigeon_HasTheBornEntry()
     {
