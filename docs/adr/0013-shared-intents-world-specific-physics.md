@@ -50,3 +50,17 @@
   его монитор отключили, или с места, если исчезла поверхность под ним (`FootingLost`).
 - Шаг идёт по пройденному пути: кадр walk — доля длины шага рисунка (ADR-0023), опорная лапа не
   скользит. Масштаб голубя — по монитору под ним, в том числе в полёте.
+
+## Уточнение (2026-12-31)
+
+В реализации MVP-1 контракт мира оформлен узкими интерфейсами без единого `IWorldAdapter`:
+
+- `Pigeon.World.Abstractions`: `IAffordanceSource` (`IReadOnlyList<Affordance> Current()`),
+  `Affordance` (оценки `double`, без `AffordanceTags`), `AffordanceKind`, `AffordanceTerritories`,
+  `DisplacementReason`, `ActionOutcome`, `ActionFailure`.
+- `Pigeon.World.Desktop`: платформенные границы `ICapabilityProbe` и `IDesktopEnvironment`,
+  модель мира `DesktopWorld` (реализация `IAffordanceSource`) и исполнение намерений
+  `DesktopLocomotion` с возвратом исходов в `PigeonSimulation` входами журнала
+  (`ActionFinished`, `FootingLost`).
+- Тесты ядра и AI используют лёгкую заглушку `IAffordanceSource` вместо отдельного
+  `FakeWorldAdapter`.

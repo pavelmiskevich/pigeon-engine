@@ -171,7 +171,7 @@ Browser Edition может быть online и multiplayer.
                |                             |
       Pigeon.World.Desktop           Pigeon.World.City
    2D-навигация, 2D-движение,      3D-навигация, полёт,
-   окклюзия, DesktopWorldAdapter   генератор, CityWorldAdapter
+   окклюзия, DesktopWorld          генератор (план)
                |                             |
          REAL USER DESKTOP             PROCEDURAL CITY
                |                             |
@@ -188,30 +188,36 @@ src/
                                   LifeStory, Progression
   Pigeon.AI/                      Utility AI, каталог намерений, DecisionRouter, Autonomous,
                                   контракты советников (IDecisionAdvisor)
-  Pigeon.AI.Jev/                  адаптер Jev
-  Pigeon.AI.Llm/                  адаптеры Ollama / Cloud LLM (MVP-3)
+  Pigeon.AI.Jev/                  адаптер Jev (план)
+  Pigeon.AI.Llm/                  адаптеры Ollama / Cloud LLM (план, MVP-3)
   Pigeon.Simulation/              цикл, планировщик, доменные события, запись и воспроизведение
-  Pigeon.World.Abstractions/      IWorldAdapter, Affordance, WorldCapabilities, WorldAction,
-                                  словарь анимаций
-  Pigeon.World.Desktop/           мир Desktop, не зависящий от ОС
-  Pigeon.World.City/              мир City: навигация, 3D-движение
+  Pigeon.World.Abstractions/      Affordance, AffordanceKind, AffordanceTerritories,
+                                  IAffordanceSource, DisplacementReason, ActionOutcome, ActionFailure
+  Pigeon.World.Desktop/           мир Desktop без зависимости от ОС: ICapabilityProbe,
+                                  IDesktopEnvironment, DesktopWorld, DesktopLocomotion, окклюзия
+  Pigeon.World.City/              мир City: навигация, 3D-движение (план)
   Pigeon.World.City.Generation/   генератор города (в v1.0 — Pigeon.Procedural)
   Pigeon.Persistence.Sqlite/
-  Pigeon.Persistence.PostgreSql/  только сервер (ADR-0019)
-  Pigeon.Desktop/                 хост Desktop: DI, оверлей, рендер, трей, настройки
-  Pigeon.Desktop.Windows/         платформенные адаптеры + ICapabilityProbe
+  Pigeon.Persistence.PostgreSql/  только сервер (план, ADR-0019)
+  Pigeon.Desktop/                 хост Desktop: оверлей, рендер, цикл сообщений, хранение
+  Pigeon.Desktop.Rendering/       сцена, листы спрайтов, выбор кадра, отрисовка (общая для всех ОС)
+  Pigeon.Desktop.Windows/         платформенные адаптеры Windows (ICapabilityProbe, IDesktopEnvironment)
   Pigeon.Desktop.MacOS/
   Pigeon.Desktop.Linux/           X11 и Wayland
-  Pigeon.Web.Client/              хост ядра в .NET WASM + interop
-  Pigeon.Server/                  ASP.NET Core
-web/                              TypeScript: RenderBridge, рендер, PWA
+  Pigeon.Web.Client/              хост ядра в .NET WASM + interop (план)
+  Pigeon.Server/                  ASP.NET Core (план)
+web/                              TypeScript: RenderBridge, рендер, PWA (план)
 tools/
   Pigeon.Probe/                   утилита pigeon-probe
+  Pigeon.JevProbe/                утилита замера Jev (MVP-0, S0.10)
+  Pigeon.SpriteBake/              генератор спрайт-листов голубя
 prototypes/                       прототипы MVP-0, не переносятся в src как есть
 tests/
   Pigeon.Common.Tests/  Pigeon.Core.Tests/  Pigeon.AI.Tests/  Pigeon.Simulation.Tests/
-  Pigeon.World.Desktop.Tests/  Pigeon.World.City.Tests/  Pigeon.Persistence.Tests/
-  Pigeon.Desktop.Tests/  Pigeon.Server.Tests/  Pigeon.Architecture.Tests/
+  Pigeon.World.Desktop.Tests/  Pigeon.World.City.Generation.Tests/  Pigeon.Persistence.Tests/
+  Pigeon.Desktop.Tests/  Pigeon.Desktop.Rendering.Tests/  Pigeon.Probe.Tests/
+  Pigeon.SpriteBake.Tests/  Pigeon.Architecture.Tests/
+  Pigeon.World.City.Tests/ (план)  Pigeon.Server.Tests/ (план)
 ```
 
 ### 3.2 Правила зависимостей
@@ -980,8 +986,10 @@ Autonomous — всегда последнее звено (§16). Fallback ни�
 
 Типы: Working, Episodic, Semantic, Relationship Memory.
 
-- Воспоминания ссылаются на стабильные `PlaceKey` и `EntityKey` (например,
-  `monitor:<device-id>`, `app-category:ide`, `taskbar:primary`), а не на координаты. Это
+- Воспоминания ссылаются на стабильные `PlaceKey` и `EntityKey` в иерархическом формате
+  (фактически реализованы `desktop/<monitor-key>`, `desktop/<monitor-key>/taskbar`,
+  `desktop/<monitor-key>/floor` и `desktop/cursor`; ключи окон и категорий приложений вроде
+  `desktop/<monitor-key>/window/...` — план для уровня L3), а не на координаты. Это
   позволяет «любимое место» пережить перезагрузку и смену раскладки.
 - Новизна для Utility AI вычисляется из памяти: насколько знакомо место или объект.
 - Важность считается локально; Jev может предложить `should_remember`, `importance`,
@@ -1276,34 +1284,43 @@ domain model.
 
 ## 32. World Adapter · *изм. v1.1*
 
-Ядро видит мир через affordances и не знает координат (ADR-0013).
+Ядро видит мир через affordances и не знает координат (ADR-0013). В реализации MVP-1 контракт
+разделён на узкие интерфейсы:
 
 ```csharp
-public interface IWorldAdapter
+// src/Pigeon.World.Abstractions/Affordance.cs
+public interface IAffordanceSource
 {
-    WorldCapabilities Capabilities { get; }
-    WorldSnapshot GetSnapshot();                                  // время суток, присутствие пользователя,
-                                                                  // место и поза голубя, режим тишины, уровень L0–L3
-    IReadOnlyList<Affordance> QueryAffordances(in AffordanceQuery query);
-    ActionHandle Start(WorldAction action);                       // исполняется в тиках мира
-    void Cancel(ActionHandle handle);                             // прогресс и результат — доменными событиями
+    IReadOnlyList<Affordance> Current();
 }
 
 public sealed record Affordance(
     AffordanceId Id,               // живёт, пока жив объект
-    PlaceKey PlaceKey,             // стабильный ключ для памяти
+    PlaceKey PlaceKey,             // стабильный ключ для памяти (desktop/...)
     AffordanceKind Kind,           // PerchSpot, RestSpot, FoodSource, WaterSource, PointOfInterest,
                                    // AttentionTarget, Hazard, ToiletSpot, TerritoryZone, OffscreenExit
-    float Attractiveness,          // 0..1 — оценка мира (высота, тепло, движение)
-    float Risk,                    // 0..1
-    TimeSpan TravelCost,           // оценка времени пути
-    AffordanceTags Tags);
+    double Attractiveness,         // 0..1 — оценка мира (высота, тепло, движение)
+    double Risk,                   // 0..1
+    TimeSpan TravelCost);          // оценка времени пути
 ```
+
+Дополнительно в `Pigeon.World.Abstractions` лежат `AffordanceTerritories`, `DisplacementReason`,
+`ActionOutcome` и `ActionFailure`. Платформенная часть Desktop World описывается интерфейсами
+`ICapabilityProbe` (`src/Pigeon.World.Desktop/Capabilities/ICapabilityProbe.cs`) и
+`IDesktopEnvironment` (`src/Pigeon.World.Desktop/Screen/DesktopTopology.cs`).
+
+Вместо единого адаптера с `Start`/`Cancel` взаимодействие в цикле хоста устроено так:
+
+1. Хост опрашивает `DesktopWorld` (реализация `IAffordanceSource`). В тиках решений ответ
+   записывается в журнал симуляции, поэтому при воспроизведении мир не нужен (ADR-0016).
+2. Выбранное намерение передаётся в `DesktopLocomotion.Execute(...)`.
+3. Исход исполнения, потерю опоры и смену тишины хост возвращает в `PigeonSimulation` входами
+   журнала (`ActionFinished`, `FootingLost`, `QuietChanged`).
 
 Новизна не входит в affordance: мир не знает, что голубь уже видел, — её вычисляет Memory.
 
-Реализации: `DesktopWorldAdapter` (реальные объекты ОС через платформенные адаптеры, 2D) и
-`CityWorldAdapter` (процедурный 3D-мир). Для тестов ядра — `FakeWorldAdapter` со списком
+Реализации: `DesktopWorld` (Desktop L2, реализовано) и `Pigeon.World.City` (процедурный 3D-мир,
+план MVP-2+). Для тестов ядра используется лёгкая заглушка `IAffordanceSource` со списком
 affordances без какой-либо геометрии.
 
 ---
@@ -1444,8 +1461,8 @@ RDP, fullscreen и режим тишины, unavailable permissions, пониж�
 ### MVP-1 — Desktop Core (Windows, уровень L2) **[Proposed: платформа]**
 
 - Pigeon, Identity, 7 базовых трейтов, потребности Fatigue / Boredom / Attention, модель mood;
-- Utility AI (Autonomous), каталог намерений MVP-1: Rest, Sleep, Wander, Explore, Observe,
-  SeekAttention, FollowTarget, Play, Groom, Relocate;
+- Utility AI (Autonomous), каталог намерений MVP-1 (11 намерений, `IntentKind`): Rest, Sleep,
+  Wander, Explore, Observe, SeekAttention, FollowTarget, Play, Groom, Relocate, Flee;
 - локомоция: walk, hop, sit, короткий перелёт между поверхностями экрана;
 - real Desktop World уровня L2: work area, taskbar, края и перелёт между мониторами;
 - cursor interaction, взаимодействие с пользователем (§11.8), режим тишины (ручной и полноэкранный);
@@ -1557,7 +1574,7 @@ features.
 Browser MVP считается рабочим, если:
 
 - город генерируется из seed, одинаково на клиенте и сервере;
-- Pigeon Engine работает в CityWorldAdapter;
+- Pigeon Engine работает в мире `Pigeon.World.City` (план);
 - голубь перемещается по 3D-миру;
 - есть поверхности, еда, гнёзда, NPC и городские объекты;
 - состояние сохраняется;
