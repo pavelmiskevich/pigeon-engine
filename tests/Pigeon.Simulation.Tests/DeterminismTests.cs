@@ -154,6 +154,97 @@ public sealed class DeterminismTests
         Assert.Throws<ArgumentException>(() => PigeonSimulation.Replay(Seed, Options, journal, 20));
     }
 
+    [Fact]
+    public void PartialReplay_AppliesNewInputOnNextTick_PreservesSameTickOrder_AndDiscardsFutureTail()
+    {
+        JournalEntry[] journal =
+        [
+            new(5, new UserPoked()),
+            new(5, new UserPetted()),
+            new(10, new UserPoked()),
+        ];
+
+        var sim = PigeonSimulation.Replay(Seed, Options, journal, ticks: 5);
+
+        Assert.Equal(5, sim.Tick);
+        Assert.Equal(journal[..2], sim.Journal);
+        Assert.Empty(sim.CreateSnapshot().Pending);
+
+        sim.Submit(new UserPetted());
+        sim.Submit(new CursorApproached());
+        sim.RunTicks(1);
+
+        Assert.Equal(6, sim.Tick);
+        Assert.Equal(
+            [
+                new(5, new UserPoked()),
+                new(5, new UserPetted()),
+                new(6, new UserPetted()),
+                new(6, new CursorApproached()),
+            ],
+            sim.Journal);
+
+        sim.RunTicks(5);
+        Assert.Equal(11, sim.Tick);
+        Assert.Equal(4, sim.Journal.Count);
+    }
+
+    [Fact]
+    public void PartialReplayFrom_AppliesNewInputOnNextTick_PreservesSameTickOrder_AndDiscardsFutureTail()
+    {
+        var baseSim = new PigeonSimulation(Seed, Options);
+        baseSim.RunTicks(2);
+        var snapshot = baseSim.CreateSnapshot();
+        JournalEntry[] tail =
+        [
+            new(5, new UserPoked()),
+            new(5, new UserPetted()),
+            new(10, new UserPoked()),
+        ];
+
+        var sim = PigeonSimulation.ReplayFrom(snapshot, tail, untilTick: 5);
+
+        Assert.Equal(5, sim.Tick);
+        Assert.Equal(tail[..2], sim.Journal);
+        Assert.Empty(sim.CreateSnapshot().Pending);
+
+        sim.Submit(new UserPetted());
+        sim.Submit(new CursorApproached());
+        sim.RunTicks(1);
+
+        Assert.Equal(6, sim.Tick);
+        Assert.Equal(
+            [
+                new(5, new UserPoked()),
+                new(5, new UserPetted()),
+                new(6, new UserPetted()),
+                new(6, new CursorApproached()),
+            ],
+            sim.Journal);
+
+        sim.RunTicks(5);
+        Assert.Equal(11, sim.Tick);
+        Assert.Equal(4, sim.Journal.Count);
+    }
+
+    [Fact]
+    public void PartialReplay_StillRejectsUnorderedEntriesBeyondTargetTick()
+    {
+        JournalEntry[] unorderedTail =
+        [
+            new(5, new UserPoked()),
+            new(10, new UserPoked()),
+            new(8, new UserPetted()),
+        ];
+
+        Assert.Throws<ArgumentException>(() => PigeonSimulation.Replay(Seed, Options, unorderedTail, ticks: 5));
+
+        var baseSim = new PigeonSimulation(Seed, Options);
+        baseSim.RunTicks(2);
+        var snapshot = baseSim.CreateSnapshot();
+        Assert.Throws<ArgumentException>(() => PigeonSimulation.ReplayFrom(snapshot, unorderedTail, untilTick: 5));
+    }
+
     private static PigeonSimulation Pump(TimeSpan total, Func<TimeSpan> nextFrame)
     {
         var simulation = new PigeonSimulation(Seed, Options);
