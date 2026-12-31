@@ -584,24 +584,26 @@ public sealed class DesktopLocomotion
         _stepStarted = _lastUpdate ?? default;
     }
 
+    private void LoseLanding(TimeSpan now, bool quiet, List<LocomotionEvent> events, MonitorKey? remainingMonitor = null)
+    {
+        Abort();
+        _requested = null;
+        events.Add(new FootingGone(remainingMonitor is null ? DisplacementReason.TerritoryGone : DisplacementReason.PlaceGone));
+        FallToRemainingMonitor(now, quiet, remainingMonitor);
+    }
+
     private void ReconcileFlight(FlightStep flight, TimeSpan now, bool quiet, List<LocomotionEvent> events)
     {
         if (_world.Topology.Find(flight.Landing.Monitor) is null)
         {
-            Abort();
-            _requested = null;
-            events.Add(new FootingGone(DisplacementReason.TerritoryGone));
-            FallToRemainingMonitor(now, quiet);
+            LoseLanding(now, quiet, events);
             return;
         }
 
         var updated = _world.Surfaces.FirstOrDefault(s => s.Key == flight.Landing.Key);
         if (updated is null)
         {
-            Abort();
-            _requested = null;
-            events.Add(new FootingGone(DisplacementReason.PlaceGone));
-            FallToRemainingMonitor(now, quiet, preferredMonitor: flight.Landing.Monitor);
+            LoseLanding(now, quiet, events, flight.Landing.Monitor);
             return;
         }
 
@@ -612,8 +614,18 @@ public sealed class DesktopLocomotion
 
         if (Body.Gait == Gait.Hidden)
         {
-            Abort();
-            TouchDown(updated, now, quiet, fromTop: true);
+            // Заменяем только текущую часть полёта. В очереди остаётся отчёт о том же намерении.
+            _step = null;
+            if (quiet)
+            {
+                Place(updated, now);
+            }
+            else
+            {
+                _step = StartFall(updated, now, fromTop: true);
+                _stepStarted = now;
+            }
+
             return;
         }
 
@@ -626,10 +638,7 @@ public sealed class DesktopLocomotion
         }
         else
         {
-            Abort();
-            _requested = null;
-            events.Add(new FootingGone(DisplacementReason.TerritoryGone));
-            FallToRemainingMonitor(now, quiet);
+            LoseLanding(now, quiet, events);
         }
     }
 
@@ -704,13 +713,13 @@ public sealed class DesktopLocomotion
     /// Голубь падает на <paramref name="landing"/>: с верха монитора, если его монитор пропал, или
     /// с места, где исчезла опора. Падение — полёт без взлёта, с посадкой.
     /// </summary>
-    private void Fall(Surface landing, TimeSpan now, bool fromTop)
+    private FlightStep? StartFall(Surface landing, TimeSpan now, bool fromTop)
     {
         if (_world.Topology.Find(landing.Monitor) is not { } monitor)
         {
             Body = Body with { Gait = Gait.Hidden, Monitor = null };
             _surface = null;
-            return;
+            return null;
         }
 
         var margin = Margin(landing);
@@ -721,7 +730,7 @@ public sealed class DesktopLocomotion
         Body = Body with { X = x, Y = y, Monitor = landing.Monitor, Gait = Gait.Fly, GaitStarted = now };
         _surface = null;
         var drop = Math.Max(1, landing.Y - y);
-        _steps.Enqueue(new FlightStep([new ArcLeg((x, y), (x, (y + landing.Y) / 2), (x, landing.Y), FlightTime(drop, monitor.Scale))], landing, SkipTakeOff: true));
+        return new FlightStep([new ArcLeg((x, y), (x, (y + landing.Y) / 2), (x, landing.Y), FlightTime(drop, monitor.Scale))], landing, SkipTakeOff: true);
     }
 
     private void Abort()
@@ -775,9 +784,9 @@ public sealed class DesktopLocomotion
         {
             Place(landing, now);
         }
-        else
+        else if (StartFall(landing, now, fromTop) is { } fall)
         {
-            Fall(landing, now, fromTop);
+            _steps.Enqueue(fall);
         }
     }
 
@@ -853,10 +862,7 @@ public sealed class DesktopLocomotion
         var landing = flight.Landing;
         if (_world.Topology.Find(landing.Monitor) is null)
         {
-            Abort();
-            _requested = null;
-            events.Add(new FootingGone(DisplacementReason.TerritoryGone));
-            FallToRemainingMonitor(now, quiet: false);
+            LoseLanding(now, quiet: false, events);
             return true;
         }
 
@@ -866,10 +872,7 @@ public sealed class DesktopLocomotion
         }
         else
         {
-            Abort();
-            _requested = null;
-            events.Add(new FootingGone(DisplacementReason.PlaceGone));
-            FallToRemainingMonitor(now, quiet: false, preferredMonitor: landing.Monitor);
+            LoseLanding(now, quiet: false, events, landing.Monitor);
             return true;
         }
 

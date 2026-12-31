@@ -388,6 +388,40 @@ public sealed class LocomotionTests
         Assert.Equal(1516, locomotion.Body.Y);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TargetMovesWhileHidden_FinishesTheOriginalFlightOnce(bool quiet)
+    {
+        var topology = FakeDesktop.TwoMonitors() with { Monitors = [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen(x: 3200)] };
+        var (world, locomotion, desktop) = Create(topology);
+        var run = new Run(locomotion);
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 1);
+        for (var i = 0; i < 600; i++)
+        {
+            run.For(Frame);
+            if (locomotion.Body.Gait == Gait.Hidden)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(Gait.Hidden, locomotion.Body.Gait);
+        desktop.Topology = topology with
+        {
+            Monitors = [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen(x: 3200) with { WorkArea = new(3200, 0, 1920, 1020) }],
+        };
+        run.Events.AddRange(locomotion.OnWorldChanged(world.Refresh(), run.Now, quiet));
+        run.For(TimeSpan.FromSeconds(10));
+
+        Assert.Single(Phases(run.Gaits), gait => gait == Gait.TakeOff);
+        Assert.Equal(quiet ? 0 : 1, Phases(run.Gaits).Count(gait => gait == Gait.Land));
+        Assert.Equal(new ActionReported(IntentKind.Relocate, 1, ActionOutcome.Completed), Assert.Single(run.Events.OfType<ActionReported>()));
+        Assert.Equal(FakeDesktop.External, world.PigeonMonitor);
+        Assert.Equal(1020, locomotion.Body.Y);
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+    }
+
     private static AffordanceId Territory(DesktopWorld world) =>
         world.Current().Single(a => a.Kind == AffordanceKind.TerritoryZone).Id;
 
