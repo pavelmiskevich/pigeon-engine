@@ -26,10 +26,14 @@ if (!OperatingSystem.IsWindows())
     return 2;
 }
 
-string? Option(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+if (!DesktopOptions.TryParse(args, out var options, out var optionError) || options is null)
+{
+    Console.Error.WriteLine($"Pigeon.Desktop: {optionError}");
+    return 2;
+}
 
-var measure = Option("--measure");
-var data = Option("--data")
+var measure = options.Measure;
+var data = options.Data
     ?? (measure is not null
         ? Path.Combine(Path.GetTempPath(), "pigeon-measure-" + Guid.NewGuid().ToString("N"))
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pigeon"));
@@ -44,15 +48,15 @@ TaskScheduler.UnobservedTaskException += (_, e) =>
 
 log.Info($"Запуск: {typeof(DesktopHost).Assembly.GetName().Version}, {RuntimeInformation.OSDescription}, {RuntimeInformation.FrameworkDescription}.");
 
-var sprites = Option("--sprites") ?? FindSprites();
-if (sprites is null)
+var sprites = options.Sprites ?? FindSprites();
+if (!DesktopOptions.HasSprites(sprites))
 {
     log.Error("Не найдены листы спрайтов голубя.");
     Console.Error.WriteLine("Не найдены листы голубя. Соберите их: dotnet run --project tools/Pigeon.SpriteBake -c Release");
     return 2;
 }
 
-LogRedaction.Protect(sprites);
+LogRedaction.Protect(sprites!);
 
 // Синхронно: окна и цикл сообщений должны остаться в главном потоке, а продолжение await в
 // консольном приложении ушло бы в пул потоков.
@@ -70,11 +74,13 @@ catch (Exception error)
     return 3;
 }
 
-// После падения симуляции её состояние не сохраняется: в базе остаётся последний согласованный снимок.
+// После падения симуляции или невосстановимой ошибки состояние не сохраняется: в базе остаётся
+// последний согласованный снимок.
 var saveOnExit = true;
 try
 {
-    var code = new DesktopHost(sprites, measure is null ? null : new Measurement(measure), log, session).Run();
+    using var measurement = measure is null ? null : new Measurement(measure);
+    var code = new DesktopHost(sprites!, measurement, log, session).Run();
     log.Info($"Выход, код {code}.");
     return code;
 }
@@ -82,7 +88,7 @@ try
 catch (Exception error)
 #pragma warning restore CA1031
 {
-    saveOnExit = error is not SimulationFailedException;
+    saveOnExit = DesktopHostRules.ShouldSaveOnExit(error);
     log.Error("Голубь остановлен ошибкой.", error);
     Console.Error.WriteLine($"Голубь остановлен ошибкой: {error.GetType().Name}. Подробности — в журнале {Path.Combine(data, "logs")}.");
     return 3;

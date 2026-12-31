@@ -76,6 +76,12 @@ public sealed class PainterTests : IDisposable
         Assert.True(high.GetPixel(13, 7).Alpha < center.Alpha);
         Assert.Equal(0, gone.GetPixel(13, 7).Alpha);
         Assert.Equal(0, ground.GetPixel(0, 0).Alpha);
+
+        for (var i = 0; i < 50; i++)
+        {
+            using var repeated = DrawShadow(sheet, layout, height: 0);
+            Assert.Equal(center.Alpha, repeated.GetPixel(13, 7).Alpha);
+        }
     }
 
     private static SKBitmap Draw(SpriteSheet sheet, int frame, double k, bool facingLeft)
