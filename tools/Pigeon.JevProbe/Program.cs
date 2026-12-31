@@ -19,8 +19,20 @@ using System.Text.Json.Nodes;
 using Pigeon.JevProbe;
 
 const string KeyVariable = "OPENROUTER_API_KEY";
+const string Usage = "Использование: Pigeon.JevProbe [--out <dir>] [--models <a,b>] [--variants <plain,scored>] [--repeat <n>] [--timeout <1..300>] [--limit <n>] [--dry-run] [--report-only]";
 
-var options = ProbeOptions.Parse(args);
+ProbeOptions options;
+try
+{
+    options = ProbeOptions.Parse(args);
+}
+catch (ArgumentException ex)
+{
+    Console.Error.WriteLine($"Ошибка параметров: {ex.Message}");
+    Console.Error.WriteLine(Usage);
+    return 2;
+}
+
 Directory.CreateDirectory(options.OutputDirectory);
 var resultsPath = Path.Combine(options.OutputDirectory, "results.jsonl");
 var summaryPath = Path.Combine(options.OutputDirectory, "summary.md");
@@ -28,13 +40,7 @@ var scenarios = ScenarioCatalog.All.Take(options.Limit).ToList();
 
 if (options.ReportOnly)
 {
-    var loaded = File.ReadLines(resultsPath)
-        .Where(l => l.Length > 0)
-        .Select(l => JsonSerializer.Deserialize<ProbeRecord>(l, ProbeJson.Lines)!)
-        .ToList();
-    File.WriteAllText(summaryPath, Report.Build(loaded));
-    Console.WriteLine($"summary: {summaryPath}");
-    return 0;
+    return ProbeRunner.RunReportOnly(resultsPath, summaryPath, Console.Out, Console.Error);
 }
 
 // Сборка запросов и проверка privacy-фильтра — до любого обращения к сети.
@@ -49,7 +55,7 @@ foreach (var scenario in scenarios)
         RequestBuilder.AssertNoRawContext(scenario, json);
         if (scenario.Archetype.Key == "balanced")
         {
-            File.WriteAllText(Path.Combine(requestsDirectory, $"{scenario.Situation.Key}.{Name(variant)}.json"), json + "\n");
+            File.WriteAllText(Path.Combine(requestsDirectory, $"{scenario.Situation.Key}.{ProbeRunner.Name(variant)}.json"), json + "\n");
         }
     }
 }
@@ -81,137 +87,251 @@ File.WriteAllText(Path.Combine(options.OutputDirectory, "run.json"), new JsonObj
     ["runner_os"] = Environment.GetEnvironmentVariable("RUNNER_OS") ?? Environment.OSVersion.Platform.ToString(),
     ["runner_arch"] = Environment.GetEnvironmentVariable("RUNNER_ARCH") ?? System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
     ["models"] = new JsonArray([.. options.Models.Select(m => (JsonNode?)m)]),
-    ["variants"] = new JsonArray([.. options.Variants.Select(v => (JsonNode?)Name(v))]),
+    ["variants"] = new JsonArray([.. options.Variants.Select(v => (JsonNode?)ProbeRunner.Name(v))]),
     ["repeat"] = options.Repeat,
     ["timeout_s"] = options.Timeout.TotalSeconds,
     ["scenarios"] = scenarios.Count,
 }.ToJsonString(ProbeJson.Indented) + "\n");
 
 var fixtures = new FixtureWriter(Path.Combine(options.OutputDirectory, "fixtures"), client.Redact);
-var records = new List<ProbeRecord>();
-var total = options.Repeat * scenarios.Count * options.Variants.Count * options.Models.Count;
+return await ProbeRunner.RunProbeAsync(options, scenarios, client, resultsPath, summaryPath, fixtures, cancel.Token, Console.Out, Console.Error);
 
-await using (var results = new StreamWriter(resultsPath, append: false))
+internal static class ProbeRunner
 {
-    // Модели чередуются внутри сценария, чтобы колебания сети во времени делились поровну.
-    for (var repetition = 0; repetition < options.Repeat && !cancel.IsCancellationRequested; repetition++)
+    public static int RunReportOnly(string resultsPath, string summaryPath, TextWriter stdout, TextWriter stderr)
     {
-        foreach (var scenario in scenarios)
+        if (!File.Exists(resultsPath))
         {
-            foreach (var variant in options.Variants)
+            stderr.WriteLine($"Файл результатов не найден: {resultsPath}.");
+            return 2;
+        }
+
+        var loaded = new List<ProbeRecord>();
+        var skipped = 0;
+        var lineNumber = 0;
+
+        foreach (var line in File.ReadLines(resultsPath))
+        {
+            lineNumber++;
+            if (string.IsNullOrWhiteSpace(line))
             {
-                foreach (var model in options.Models)
+                continue;
+            }
+
+            try
+            {
+                var record = JsonSerializer.Deserialize<ProbeRecord>(line, ProbeJson.Lines);
+                if (record is null)
                 {
-                    if (cancel.IsCancellationRequested)
-                    {
-                        break;
-                    }
+                    skipped++;
+                    stderr.WriteLine($"Строка {lineNumber} повреждена и пропущена: пустой объект JSON.");
+                    continue;
+                }
 
-                    var request = RequestBuilder.Build(model, scenario, variant);
-                    var call = await client.SendAsync(request, options.Timeout, cancel.Token);
-                    var record = ToRecord(records.Count, model, variant, scenario, repetition, call);
-                    records.Add(record);
-                    await results.WriteLineAsync(JsonSerializer.Serialize(record, ProbeJson.Lines));
-                    await results.FlushAsync();
+                loaded.Add(record);
+            }
+            catch (JsonException ex)
+            {
+                skipped++;
+                stderr.WriteLine($"Строка {lineNumber} повреждена и пропущена: {ex.Message}");
+            }
+        }
 
-                    if (record.IsOk && repetition == 0 && scenario.Archetype.Key == "balanced" && variant == RequestVariant.Plain)
-                    {
-                        fixtures.Write(model, $"ok-{scenario.Situation.Key}", request, call);
-                    }
+        WriteSummary(summaryPath, loaded, stdout);
+        if (skipped > 0)
+        {
+            stderr.WriteLine($"Пропущено повреждённых строк: {skipped}.");
+            return 1;
+        }
 
-                    if (records.Count % 50 == 0 || records.Count == total)
+        return 0;
+    }
+
+    public static async Task<int> RunProbeAsync(
+        ProbeOptions options,
+        IReadOnlyList<Scenario> scenarios,
+        DecisionsClient client,
+        string resultsPath,
+        string summaryPath,
+        FixtureWriter fixtures,
+        CancellationToken cancellationToken,
+        TextWriter stdout,
+        TextWriter stderr,
+        Func<string, DecisionsClient>? unauthorizedClientFactory = null)
+    {
+        var records = new List<ProbeRecord>();
+        var total = options.Repeat * scenarios.Count * options.Variants.Count * options.Models.Count;
+        var canceled = false;
+
+        try
+        {
+            await using (var results = new StreamWriter(resultsPath, append: false))
+            {
+                // Модели чередуются внутри сценария, чтобы колебания сети во времени делились поровну.
+                for (var repetition = 0; repetition < options.Repeat && !cancellationToken.IsCancellationRequested; repetition++)
+                {
+                    foreach (var scenario in scenarios)
                     {
-                        Console.WriteLine($"{records.Count}/{total}, errors: {records.Count(r => !r.IsOk)}");
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        foreach (var variant in options.Variants)
+                        {
+                            if (cancellationToken.IsCancellationRequested)
+                            {
+                                break;
+                            }
+
+                            foreach (var model in options.Models)
+                            {
+                                if (cancellationToken.IsCancellationRequested)
+                                {
+                                    break;
+                                }
+
+                                var request = RequestBuilder.Build(model, scenario, variant);
+                                var call = await client.SendAsync(request, options.Timeout, cancellationToken);
+                                var record = ToRecord(records.Count, model, variant, scenario, repetition, call);
+                                records.Add(record);
+                                await results.WriteLineAsync(JsonSerializer.Serialize(record, ProbeJson.Lines));
+                                await results.FlushAsync();
+
+                                if (record.IsOk && repetition == 0 && scenario.Archetype.Key == "balanced" && variant == RequestVariant.Plain)
+                                {
+                                    fixtures.Write(model, $"ok-{scenario.Situation.Key}", request, call);
+                                }
+
+                                if (records.Count % 50 == 0 || records.Count == total)
+                                {
+                                    stdout.WriteLine($"{records.Count}/{total}, errors: {records.Count(r => !r.IsOk)}");
+                                }
+                            }
+                        }
                     }
                 }
             }
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                await RunErrorProbesAsync(client, options, fixtures, cancellationToken, unauthorizedClientFactory);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+        }
+        finally
+        {
+            WriteSummary(summaryPath, records, stdout);
+        }
+
+        if (canceled || cancellationToken.IsCancellationRequested)
+        {
+            stderr.WriteLine($"Замер прерван: сохранено {records.Count} из {total} запросов.");
+            return 130;
+        }
+
+        return 0;
+    }
+
+    private static void WriteSummary(string summaryPath, IReadOnlyList<ProbeRecord> records, TextWriter stdout)
+    {
+        var directory = Path.GetDirectoryName(summaryPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllText(summaryPath, Report.Build(records));
+        stdout.WriteLine($"summary: {summaryPath}");
+    }
+
+    internal static ProbeRecord ToRecord(int index, string model, RequestVariant variant, Scenario scenario, int repetition, CallResult call)
+    {
+        var record = new ProbeRecord
+        {
+            Index = index,
+            Model = model,
+            Variant = Name(variant),
+            Archetype = scenario.Archetype.Key,
+            Situation = scenario.Situation.Key,
+            Repetition = repetition,
+            Outcome = call.Outcome switch
+            {
+                CallOutcome.Ok => Outcomes.Ok,
+                CallOutcome.RateLimited => Outcomes.RateLimited,
+                CallOutcome.Timeout => Outcomes.Timeout,
+                CallOutcome.Network => Outcomes.Network,
+                _ => Outcomes.HttpError,
+            },
+            HttpStatus = call.HttpStatus,
+            LatencyMs = Math.Round(call.Latency.TotalMilliseconds, 1),
+            Error = call.Outcome == CallOutcome.Ok ? null : Truncate(call.Body),
+        };
+
+        if (call.Outcome != CallOutcome.Ok)
+        {
+            return record;
+        }
+
+        try
+        {
+            var parsed = ResponseParser.Parse(call.Body, scenario);
+            return record with
+            {
+                ModelSnapshot = parsed.ModelSnapshot,
+                Provider = parsed.Provider,
+                InputTokens = parsed.InputTokens,
+                Cost = parsed.Cost,
+                Choice = parsed.Choice,
+                Probabilities = parsed.Probabilities,
+                Confidence = parsed.Confidence,
+                React = parsed.React,
+                Remember = parsed.Remember,
+            };
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException)
+        {
+            return record with { Outcome = Outcomes.Schema, Error = Truncate($"{ex.Message} | {call.Body}") };
         }
     }
-}
 
-await RunErrorProbesAsync(client, options, fixtures, cancel.Token);
-
-File.WriteAllText(summaryPath, Report.Build(records));
-Console.WriteLine($"summary: {summaryPath}");
-return 0;
-
-static ProbeRecord ToRecord(int index, string model, RequestVariant variant, Scenario scenario, int repetition, CallResult call)
-{
-    var record = new ProbeRecord
+    // Ответы с ошибками для контрактных тестов: формат ошибок Decisions API тоже часть контракта.
+    private static async Task RunErrorProbesAsync(
+        DecisionsClient client,
+        ProbeOptions options,
+        FixtureWriter fixtures,
+        CancellationToken cancellationToken,
+        Func<string, DecisionsClient>? unauthorizedClientFactory)
     {
-        Index = index,
-        Model = model,
-        Variant = Name(variant),
-        Archetype = scenario.Archetype.Key,
-        Situation = scenario.Situation.Key,
-        Repetition = repetition,
-        Outcome = call.Outcome switch
+        var scenario = ScenarioCatalog.All[0];
+        var model = options.Models[0];
+
+        var unknownModel = RequestBuilder.Build("typesafe/does-not-exist", scenario, RequestVariant.Plain);
+        var noQuestions = RequestBuilder.Build(model, scenario, RequestVariant.Plain);
+        noQuestions["questions"] = new JsonObject();
+        var wrongType = RequestBuilder.Build(model, scenario, RequestVariant.Plain);
+        wrongType["questions"]![RequestBuilder.IntentQuestion]!["type"] = "pick";
+
+        foreach (var (name, request) in new[] { ("error-unknown-model", unknownModel), ("error-no-questions", noQuestions), ("error-unknown-question-type", wrongType) })
         {
-            CallOutcome.Ok => Outcomes.Ok,
-            CallOutcome.RateLimited => Outcomes.RateLimited,
-            CallOutcome.Timeout => Outcomes.Timeout,
-            CallOutcome.Network => Outcomes.Network,
-            _ => Outcomes.HttpError,
-        },
-        HttpStatus = call.HttpStatus,
-        LatencyMs = Math.Round(call.Latency.TotalMilliseconds, 1),
-        Error = call.Outcome == CallOutcome.Ok ? null : Truncate(call.Body),
-    };
+            var call = await client.SendAsync(request, options.Timeout, cancellationToken);
+            fixtures.Write(model, name, request, call);
+        }
 
-    if (call.Outcome != CallOutcome.Ok)
-    {
-        return record;
+        // Неверный ключ: заведомо фальшивая строка, а не настоящий ключ.
+        var factory = unauthorizedClientFactory ?? (key => new DecisionsClient(key));
+        using var badKey = factory("invalid-key-for-contract-fixture");
+        var unauthorized = RequestBuilder.Build(model, scenario, RequestVariant.Plain);
+        fixtures.Write(model, "error-unauthorized", unauthorized, await badKey.SendAsync(unauthorized, options.Timeout, cancellationToken));
     }
 
-    try
-    {
-        var parsed = ResponseParser.Parse(call.Body, scenario);
-        return record with
-        {
-            ModelSnapshot = parsed.ModelSnapshot,
-            Provider = parsed.Provider,
-            InputTokens = parsed.InputTokens,
-            Cost = parsed.Cost,
-            Choice = parsed.Choice,
-            Probabilities = parsed.Probabilities,
-            Confidence = parsed.Confidence,
-            React = parsed.React,
-            Remember = parsed.Remember,
-        };
-    }
-    catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException)
-    {
-        return record with { Outcome = Outcomes.Schema, Error = Truncate($"{ex.Message} | {call.Body}") };
-    }
+    public static string Name(RequestVariant variant) => variant.ToString().ToLowerInvariant();
+
+    private static string Truncate(string text) => text.Length > 2000 ? text[..2000] + "…" : text;
 }
-
-// Ответы с ошибками для контрактных тестов: формат ошибок Decisions API тоже часть контракта.
-static async Task RunErrorProbesAsync(DecisionsClient client, ProbeOptions options, FixtureWriter fixtures, CancellationToken cancellationToken)
-{
-    var scenario = ScenarioCatalog.All[0];
-    var model = options.Models[0];
-
-    var unknownModel = RequestBuilder.Build("typesafe/does-not-exist", scenario, RequestVariant.Plain);
-    var noQuestions = RequestBuilder.Build(model, scenario, RequestVariant.Plain);
-    noQuestions["questions"] = new JsonObject();
-    var wrongType = RequestBuilder.Build(model, scenario, RequestVariant.Plain);
-    wrongType["questions"]![RequestBuilder.IntentQuestion]!["type"] = "pick";
-
-    foreach (var (name, request) in new[] { ("error-unknown-model", unknownModel), ("error-no-questions", noQuestions), ("error-unknown-question-type", wrongType) })
-    {
-        var call = await client.SendAsync(request, options.Timeout, cancellationToken);
-        fixtures.Write(model, name, request, call);
-    }
-
-    // Неверный ключ: заведомо фальшивая строка, а не настоящий ключ.
-    using var badKey = new DecisionsClient("invalid-key-for-contract-fixture");
-    var unauthorized = RequestBuilder.Build(model, scenario, RequestVariant.Plain);
-    fixtures.Write(model, "error-unauthorized", unauthorized, await badKey.SendAsync(unauthorized, options.Timeout, cancellationToken));
-}
-
-static string Name(RequestVariant variant) => variant.ToString().ToLowerInvariant();
-
-static string Truncate(string text) => text.Length > 2000 ? text[..2000] + "…" : text;
 
 internal sealed record ProbeOptions(
     string OutputDirectory,
@@ -223,6 +343,9 @@ internal sealed record ProbeOptions(
     bool DryRun,
     bool ReportOnly)
 {
+    public const double MinTimeoutSeconds = 1.0;
+    public const double MaxTimeoutSeconds = 300.0;
+
     public static ProbeOptions Parse(string[] args)
     {
         var options = new ProbeOptions(
@@ -237,19 +360,20 @@ internal sealed record ProbeOptions(
 
         for (var i = 0; i < args.Length; i++)
         {
-            string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"Нет значения для {args[i]}.");
+            var flag = args[i];
+            string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"Нет значения для {flag}.");
 
-            options = args[i] switch
+            options = flag switch
             {
                 "--out" => options with { OutputDirectory = Value() },
                 "--models" => options with { Models = List(Value()) },
-                "--variants" => options with { Variants = [.. List(Value()).Select(v => Enum.Parse<RequestVariant>(v, ignoreCase: true))] },
-                "--repeat" => options with { Repeat = int.Parse(Value(), CultureInfo.InvariantCulture) },
-                "--timeout" => options with { Timeout = TimeSpan.FromSeconds(double.Parse(Value(), CultureInfo.InvariantCulture)) },
-                "--limit" => options with { Limit = int.Parse(Value(), CultureInfo.InvariantCulture) },
+                "--variants" => options with { Variants = [.. List(Value()).Select(ParseVariant)] },
+                "--repeat" => options with { Repeat = ParsePositiveInt(flag, Value()) },
+                "--timeout" => options with { Timeout = ParseTimeout(Value()) },
+                "--limit" => options with { Limit = ParsePositiveInt(flag, Value()) },
                 "--dry-run" => options with { DryRun = true },
                 "--report-only" => options with { ReportOnly = true },
-                _ => throw new ArgumentException($"Неизвестный параметр {args[i]}."),
+                _ => throw new ArgumentException($"Неизвестный параметр {flag}."),
             };
         }
 
@@ -260,6 +384,24 @@ internal sealed record ProbeOptions(
 
         return options;
     }
+
+    private static RequestVariant ParseVariant(string value) =>
+        Enum.TryParse<RequestVariant>(value, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed
+            : throw new ArgumentException($"Неизвестный вариант запроса «{value}».");
+
+    private static int ParsePositiveInt(string flag, string value) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= 1
+            ? parsed
+            : throw new ArgumentException($"Параметр {flag} должен быть целым числом ≥ 1.");
+
+    private static TimeSpan ParseTimeout(string value) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+        && double.IsFinite(seconds)
+        && seconds >= MinTimeoutSeconds
+        && seconds <= MaxTimeoutSeconds
+            ? TimeSpan.FromSeconds(seconds)
+            : throw new ArgumentException($"Параметр --timeout должен быть числом от {MinTimeoutSeconds} до {MaxTimeoutSeconds} с.");
 
     private static string[] List(string value) =>
         value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

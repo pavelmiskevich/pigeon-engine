@@ -32,16 +32,24 @@ internal sealed class DecisionsClient : IDisposable
     private readonly string _apiKey;
 
     public DecisionsClient(string apiKey)
+        : this(apiKey, new HttpClientHandler())
+    {
+    }
+
+    internal DecisionsClient(string apiKey, HttpMessageHandler handler)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+        ArgumentNullException.ThrowIfNull(handler);
         _apiKey = apiKey;
-        _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
     }
 
     /// <summary>Время до полного получения тела ответа.</summary>
     public async Task<CallResult> SendAsync(JsonObject request, TimeSpan timeout, CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
 
