@@ -6,6 +6,14 @@ using Pigeon.Simulation.Persistence;
 
 namespace Pigeon.Persistence.Sqlite;
 
+internal interface IWriterStore : IEventJournal
+{
+    long LatestVersion(PetId petId);
+
+    long Save(PetId petId, SimulationSnapshot snapshot, IReadOnlyList<JournalEntry> newJournalEntries,
+        long expectedVersion, SimulationSnapshot? previousAttempt, CancellationToken cancellationToken);
+}
+
 /// <summary>Сохранение не удалось; запись продолжится, если ошибка временная.</summary>
 /// <param name="Attempt">Какая подряд неудачная попытка — с 1.</param>
 /// <param name="WillRetry">Писатель повторит сохранение сам; <c>false</c> — запись остановлена.</param>
@@ -39,8 +47,7 @@ public sealed record PetWriterOptions(TimeSpan FirstRetry, TimeSpan LongestRetry
 /// </remarks>
 public sealed class BackgroundPetWriter : IAsyncDisposable
 {
-    private readonly IPetStore _store;
-    private readonly IEventJournal _journal;
+    private readonly IWriterStore _store;
     private readonly PetId _petId;
     private readonly PetWriterOptions _options;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
@@ -52,30 +59,31 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
     private long _unsavedFrom = -1;
     private SimulationSnapshot? _latest;
     private long _confirmed;
-    private bool _mayHaveCommitted;
+    private long _version;
+    private SimulationSnapshot? _previousAttempt;
     private Exception? _stopped;
     private long _successfulSaves;
 
     /// <summary>Писатель в базу SQLite; журнал усекается по <see cref="PetWriterOptions.Retention"/>.</summary>
-    public BackgroundPetWriter(SqlitePetStore store, PetId petId, PetWriterOptions? options = null)
-        : this(store, store, petId, options, Task.Delay, async retention => await store.TrimJournalAsync(petId, retention, CancellationToken.None).ConfigureAwait(false))
+    /// <remarks>Передайте версию из <see cref="SqlitePetStore.LoadLatestWithVersion"/>. По умолчанию берётся версия на момент создания писателя.</remarks>
+    public BackgroundPetWriter(SqlitePetStore store, PetId petId, PetWriterOptions? options = null, long? snapshotVersion = null)
+        : this(store, petId, options, Task.Delay, async retention => await store.TrimJournalAsync(petId, retention, CancellationToken.None).ConfigureAwait(false), snapshotVersion)
     {
     }
 
     internal BackgroundPetWriter(
-        IPetStore store,
-        IEventJournal journal,
+        IWriterStore store,
         PetId petId,
         PetWriterOptions? options,
         Func<TimeSpan, CancellationToken, Task> delay,
-        Func<JournalRetention, ValueTask>? trim = null)
+        Func<JournalRetention, ValueTask>? trim = null,
+        long? snapshotVersion = null)
     {
         ArgumentNullException.ThrowIfNull(store);
-        ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(delay);
 
         _store = store;
-        _journal = journal;
+        _version = snapshotVersion ?? store.LatestVersion(petId);
         _petId = petId;
         _options = options ?? PetWriterOptions.Default;
         _delay = delay;
@@ -236,7 +244,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
         var snapshot = _latest!;
         try
         {
-            var stored = await _journal.GetLengthAsync(_petId, CancellationToken.None).ConfigureAwait(false);
+            var stored = await _store.GetLengthAsync(_petId, CancellationToken.None).ConfigureAwait(false);
             if (stored < _unsavedFrom)
             {
                 Stop(new InvalidOperationException($"В базе {stored} записей журнала, а несохранённые начинаются с позиции {_unsavedFrom}."));
@@ -252,7 +260,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
 
             if (stored > _unsavedFrom)
             {
-                if (!_mayHaveCommitted)
+                if (_previousAttempt is null)
                 {
                     Stop(new InvalidOperationException(
                         $"Конфликт истории питомца {_petId}: в базе уже {stored} записей журнала (ожидалось {_unsavedFrom})."));
@@ -273,9 +281,10 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
                 _unsavedFrom += skip;
             }
 
-            _mayHaveCommitted = true;
-            await _store.SaveAsync(_petId, snapshot, _unsaved, CancellationToken.None).ConfigureAwait(false);
-            _mayHaveCommitted = false;
+            var previousAttempt = _previousAttempt;
+            _previousAttempt = snapshot;
+            _version = _store.Save(_petId, snapshot, _unsaved, _version, previousAttempt, CancellationToken.None);
+            _previousAttempt = null;
             _unsavedFrom = snapshot.JournalLength;
             _unsaved.Clear();
             _latest = null;
@@ -333,7 +342,7 @@ public sealed class BackgroundPetWriter : IAsyncDisposable
     private async ValueTask<bool> StoredEntriesMatchAsync(long fromPosition, int expectedCount)
     {
         var matched = 0;
-        await foreach (var entry in _journal.ReadAsync(_petId, fromPosition, CancellationToken.None).ConfigureAwait(false))
+        await foreach (var entry in _store.ReadAsync(_petId, fromPosition, CancellationToken.None).ConfigureAwait(false))
         {
             if (matched >= expectedCount || entry != _unsaved[matched])
             {

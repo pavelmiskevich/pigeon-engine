@@ -12,7 +12,7 @@ namespace Pigeon.Persistence.Sqlite;
 /// Снимки и журнал питомца в SQLite (ADR-0017). Каждый метод открывает своё соединение, поэтому
 /// экземпляр можно использовать из любого потока; запись — из фонового (<see cref="BackgroundPetWriter"/>).
 /// </summary>
-public sealed class SqlitePetStore : IPetStore, IEventJournal
+public sealed class SqlitePetStore : IPetStore, IWriterStore
 {
     /// <summary>Сколько последних снимков хранится на питомца.</summary>
     public const int SnapshotsToKeep = 10;
@@ -209,23 +209,52 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         return ValueTask.FromResult(new JournalTrimResult(snapshots.Count - keep, entriesRemoved, new ReplayStart(oldest.Tick, oldest.JournalLength)));
     }
 
-    public ValueTask<SimulationSnapshot?> LoadLatestAsync(PetId petId, CancellationToken cancellationToken)
+    public ValueTask<SimulationSnapshot?> LoadLatestAsync(PetId petId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(LoadLatestWithVersion(petId, cancellationToken).Snapshot);
+
+    /// <summary>Читает снимок и его версию для фонового писателя одним запросом. Ноль означает отсутствие снимка.</summary>
+    public (SimulationSnapshot? Snapshot, long Version) LoadLatestWithVersion(PetId petId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         using var connection = SqliteConnections.Open(_databasePath);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT payload FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT 1;";
+        command.CommandText = "SELECT payload, id FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT 1;";
         command.Parameters.AddWithValue("$pet", petId.ToString());
 
-        var payload = command.ExecuteScalar() as string;
-        return ValueTask.FromResult(payload is null ? null : SnapshotSerializer.Deserialize(payload));
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (SnapshotSerializer.Deserialize(reader.GetString(0)), reader.GetInt64(1)) : (null, 0);
+    }
+
+    long IWriterStore.LatestVersion(PetId petId)
+    {
+        using var connection = SqliteConnections.Open(_databasePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT 1;";
+        command.Parameters.AddWithValue("$pet", petId.ToString());
+        return command.ExecuteScalar() is long id ? id : 0;
     }
 
     public ValueTask SaveAsync(
         PetId petId,
         SimulationSnapshot snapshot,
         IReadOnlyList<JournalEntry> newJournalEntries,
+        CancellationToken cancellationToken)
+    {
+        SaveCore(petId, snapshot, newJournalEntries, null, null, cancellationToken);
+        return ValueTask.CompletedTask;
+    }
+
+    long IWriterStore.Save(PetId petId, SimulationSnapshot snapshot, IReadOnlyList<JournalEntry> newJournalEntries,
+        long expectedVersion, SimulationSnapshot? previousAttempt, CancellationToken cancellationToken) =>
+        SaveCore(petId, snapshot, newJournalEntries, expectedVersion, previousAttempt, cancellationToken);
+
+    private long SaveCore(
+        PetId petId,
+        SimulationSnapshot snapshot,
+        IReadOnlyList<JournalEntry> newJournalEntries,
+        long? expectedVersion,
+        SimulationSnapshot? previousAttempt,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -242,27 +271,47 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         // BEGIN IMMEDIATE: блокировка записи берётся сразу, до чтения длины журнала (#61).
         using var transaction = connection.BeginTransaction(deferred: false);
 
-        AppendJournal(connection, transaction, petId, firstPosition, newJournalEntries);
-
-        using (var checkTick = connection.CreateCommand())
+        using (var check = connection.CreateCommand())
         {
-            checkTick.Transaction = transaction;
-            checkTick.CommandText = "SELECT tick FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT 1;";
-            checkTick.Parameters.AddWithValue("$pet", petId.ToString());
-            if (checkTick.ExecuteScalar() is long storedTick && snapshot.Tick < storedTick)
+            check.Transaction = transaction;
+            check.CommandText = "SELECT id, tick, payload FROM snapshots WHERE pet_id = $pet ORDER BY id DESC LIMIT 1;";
+            check.Parameters.AddWithValue("$pet", petId.ToString());
+            using var reader = check.ExecuteReader();
+            var found = reader.Read();
+            var version = found ? reader.GetInt64(0) : 0;
+            if (expectedVersion.HasValue && version != expectedVersion.Value)
+            {
+                // Длина журнала и тик не меняются при добавлении ожидающих входов (#94).
+                // После потери ответа могла сохраниться и предыдущая попытка этого писателя.
+                var stored = found ? reader.GetString(2) : null;
+                if (stored == payload && newJournalEntries.Count == 0 && JournalLength(connection, transaction, petId) == firstPosition)
+                {
+                    return version;
+                }
+
+                if (previousAttempt is null || stored != SnapshotSerializer.Serialize(previousAttempt))
+                {
+                    throw new InvalidOperationException($"Конфликт истории питомца {petId}: версия снимка изменилась с {expectedVersion} на {version}.");
+                }
+            }
+
+            var storedTick = found ? reader.GetInt64(1) : 0;
+            if (snapshot.Tick < storedTick)
             {
                 throw new InvalidOperationException(
                     $"В базе уже есть снимок питомца {petId} на тике {storedTick}; сохранение более старого тика {snapshot.Tick} отклонено.");
             }
         }
 
+        AppendJournal(connection, transaction, petId, firstPosition, newJournalEntries);
+        long savedVersion;
         using (var insert = connection.CreateCommand())
         {
             insert.Transaction = transaction;
             insert.CommandText =
                 """
                 INSERT INTO snapshots (pet_id, tick, format_version, journal_length, payload, saved_at)
-                VALUES ($pet, $tick, $format, $journal, $payload, $saved);
+                VALUES ($pet, $tick, $format, $journal, $payload, $saved) RETURNING id;
                 """;
             insert.Parameters.AddWithValue("$pet", petId.ToString());
             insert.Parameters.AddWithValue("$tick", snapshot.Tick);
@@ -270,7 +319,7 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             insert.Parameters.AddWithValue("$journal", snapshot.JournalLength);
             insert.Parameters.AddWithValue("$payload", payload);
             insert.Parameters.AddWithValue("$saved", FormatTime(_clock.GetUtcNow()));
-            insert.ExecuteNonQuery();
+            savedVersion = (long)insert.ExecuteScalar()!;
         }
 
         using (var prune = connection.CreateCommand())
@@ -288,7 +337,7 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         }
 
         transaction.Commit();
-        return ValueTask.CompletedTask;
+        return savedVersion;
     }
 
     /// <summary>
