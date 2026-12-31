@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using Pigeon.Desktop.Rendering;
+using Pigeon.Desktop.Windows;
 using Pigeon.Desktop.Windows.Overlay;
 using SkiaSharp;
 
@@ -78,7 +80,7 @@ public sealed class OverlayResilienceTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Monitor175PercentDpi_WindowOriginAlignsSpriteAnchorWithPhysicalPerch(bool facingLeft)
+    public void LayoutAt175Percent_OffsetsSpriteAnchor(bool facingLeft)
     {
         var metrics = new PigeonMetrics(
             new SKSize(128, 128),
@@ -97,6 +99,53 @@ public sealed class OverlayResilienceTests : IDisposable
 
         Assert.Equal(perchX, windowX + (int)Math.Round(anchorX * k));
         Assert.Equal(perchY, windowY + (int)Math.Round(metrics.Anchor.Y * k));
+    }
+
+    [Fact]
+    public void Present_AlignsPhysicalAnchorOnEachConnectedMonitor()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var previous = Native.SetThreadDpiAwarenessContext(Native.DpiAwarenessContextPerMonitorAwareV2);
+        Assert.NotEqual(IntPtr.Zero, previous);
+        try
+        {
+            var monitors = new WindowsDesktopEnvironment().ReadTopology().Monitors;
+            Assert.NotEmpty(monitors);
+            var metrics = new PigeonMetrics(
+                new SKSize(128, 128), new SKPoint(60, 112), Stride: 40, new ShadowSpec(64, 112, 24, 0.4f, 0.35f));
+            using var window = new OverlayWindow("PigeonTestPhysicalAnchor", clickThrough: true);
+            foreach (var monitor in monitors)
+            {
+                var perchX = monitor.Bounds.X + (monitor.Bounds.Width / 2);
+                var perchY = monitor.Bounds.Y + (monitor.Bounds.Height / 2);
+                var scale = 0.5 * monitor.Scale;
+                foreach (var facingLeft in new[] { false, true })
+                {
+                    var layout = PigeonPainter.PigeonLayout(metrics, scale, facingLeft);
+                    window.EnsureSize(layout.Size.Width, layout.Size.Height);
+                    // Полностью прозрачный буфер без захвата фокуса и мыши.
+                    var clear = new byte[window.Width * window.Height * 4];
+                    Marshal.Copy(clear, 0, window.Bits, clear.Length);
+                    Assert.True(window.Present(perchX + layout.Origin.X, perchY + layout.Origin.Y),
+                        $"UpdateLayeredWindow отказал, код {window.LastPresentError}.");
+                    Assert.True(Native.GetWindowRect(window.Handle, out var rect));
+                    Assert.Equal((uint)Math.Round(monitor.Scale * 96), Native.GetDpiForWindow(window.Handle));
+                    Assert.Equal(layout.Size.Width, rect.Right - rect.Left);
+                    Assert.Equal(layout.Size.Height, rect.Bottom - rect.Top);
+                    var anchorX = facingLeft ? metrics.Frame.Width - metrics.Anchor.X : metrics.Anchor.X;
+                    Assert.Equal(perchX, rect.Left + (int)Math.Round(anchorX * scale));
+                    Assert.Equal(perchY, rect.Top + (int)Math.Round(metrics.Anchor.Y * scale));
+                }
+            }
+        }
+        finally
+        {
+            Native.SetThreadDpiAwarenessContext(previous);
+        }
     }
 
     [Fact]
