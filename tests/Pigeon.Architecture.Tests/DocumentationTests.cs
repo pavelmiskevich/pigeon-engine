@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Pigeon.Architecture.Tests;
 
 /// <summary>
@@ -8,6 +10,26 @@ public sealed class DocumentationTests
 {
     private static string Read(string relativePath) =>
         File.ReadAllText(Path.Combine(RepositoryLayout.Root, relativePath));
+
+    [Fact]
+    public void SpecificationUsesTheRegisteredAdrStatuses()
+    {
+        const string row = @"(?m)^\| \[(\d{4})\][^\r\n|]*\|[^|\r\n]*\| (\w+)";
+        var registry = Regex.Matches(Read("docs/adr/README.md"), row)
+            .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+        var spec = Read("docs/spec/PIGEON_Technical_Specification.md");
+        var table = Regex.Matches(spec, row);
+        var inline = Regex.Matches(spec, @"ADR-(\d{4})\s+\*\*\[(\w+)\]\*\*");
+        Assert.Contains("0017", registry.Keys);
+        Assert.Contains(table, m => m.Groups[1].Value == "0017");
+        Assert.Contains(inline, m => m.Groups[1].Value == "0017");
+        foreach (var match in table.Concat(inline))
+        {
+            var number = match.Groups[1].Value;
+            Assert.True(registry.TryGetValue(number, out var status), $"Нет ADR-{number} в реестре.");
+            Assert.True(match.Groups[2].Value == status, $"ADR-{number} в ТЗ имеет статус {match.Groups[2].Value}, в реестре {status}.");
+        }
+    }
 
     [Fact]
     public void Readme_StatesCurrentStage_IsMvp1()
