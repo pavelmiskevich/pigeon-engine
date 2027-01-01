@@ -187,6 +187,78 @@ public sealed class HostLogTests : IDisposable
         Assert.Contains("голубь на месте", ReadShared(file), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Rotation_PreservesManualAndNonStandardLogFiles_AndIgnoresThemWhenNumbering()
+    {
+        Directory.CreateDirectory(_directory);
+        string[] foreignFiles =
+        [
+            "pigeon-000000-manual.log",
+            "pigeon-999999-keep.log",
+            "pigeon-000001-20269999-120000.log",
+            "pigeon-000000-20261213-120000.log",
+            "pigeon-custom.log",
+        ];
+        foreach (var name in foreignFiles)
+        {
+            File.WriteAllText(Path.Combine(_directory, name), "manual:" + name);
+        }
+
+        var limits = new HostLogLimits(MaxFileBytes: 2048, MaxFiles: 1);
+        var firstTime = new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero);
+        using (var first = new HostLog(_directory, limits, now: () => firstTime))
+        {
+            first.Info("первый");
+        }
+
+        var secondTime = new DateTimeOffset(2026, 12, 13, 11, 0, 0, TimeSpan.Zero);
+        using (var second = new HostLog(_directory, limits, now: () => secondTime))
+        {
+            second.Info("второй");
+            var owned = second.ListFiles();
+            var single = Assert.Single(owned);
+            Assert.Equal("pigeon-000002-20261213-110000.log", Path.GetFileName(single));
+        }
+
+        foreach (var name in foreignFiles)
+        {
+            var fullPath = Path.Combine(_directory, name);
+            Assert.True(File.Exists(fullPath), $"Посторонний файл {name} не должен удаляться ротацией.");
+            Assert.Equal("manual:" + name, ReadShared(fullPath));
+        }
+
+        Assert.False(File.Exists(Path.Combine(_directory, "pigeon-000001-20261213-120000.log")));
+    }
+
+    [Fact]
+    public void ClockMovedBackwards_KeepsSequenceOrder_AndDeletesOldestOwnLog()
+    {
+        var limits = new HostLogLimits(MaxFileBytes: 2048, MaxFiles: 2);
+        DateTimeOffset[] times =
+        [
+            new(2026, 12, 13, 12, 0, 0, TimeSpan.Zero),
+            new(2026, 12, 13, 11, 0, 0, TimeSpan.Zero),
+            new(2026, 12, 13, 10, 0, 0, TimeSpan.Zero),
+        ];
+
+        for (var i = 0; i < times.Length; i++)
+        {
+            var stamp = times[i];
+            using var log = new HostLog(_directory, limits, now: () => stamp);
+            log.Info($"запись {i + 1}");
+        }
+
+        using var reader = new HostLog(_directory, limits);
+        var files = reader.ListFiles().Select(Path.GetFileName).ToArray();
+        Assert.Equal(
+            [
+                "pigeon-000002-20261213-110000.log",
+                "pigeon-000003-20261213-100000.log",
+            ],
+            files);
+        Assert.False(File.Exists(Path.Combine(_directory, "pigeon-000001-20261213-120000.log")));
+    }
+
     /// <summary>
     /// Каталог данных приходит извне, и имя каталога может быть непригодным для ОС. Журнал
     /// обязуется не бросать ни при каких обстоятельствах (#122): молча живём без журнала.

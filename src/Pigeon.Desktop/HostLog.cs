@@ -50,14 +50,32 @@ internal sealed class HostLog : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(_limits.MaxFiles, 1);
     }
 
-    /// <summary>Файлы журнала от старого к новому.</summary>
+    /// <summary>Файлы журнала от старого к новому (только собственные имена с номером и датой UTC).</summary>
     public IReadOnlyList<string> ListFiles()
     {
         try
         {
-            return Directory.Exists(_directory)
-                ? [.. Directory.GetFiles(_directory, Prefix + "*" + Extension).Order(StringComparer.Ordinal)]
-                : [];
+            if (!Directory.Exists(_directory))
+            {
+                return [];
+            }
+
+            List<(long Sequence, string Name, string Path)> matched = [];
+            foreach (var path in Directory.GetFiles(_directory, Prefix + "*" + Extension))
+            {
+                var name = Path.GetFileName(path);
+                if (TryParseLogFileName(name, out var sequence, out _))
+                {
+                    matched.Add((sequence, name, path));
+                }
+            }
+
+            matched.Sort(static (a, b) =>
+            {
+                var bySequence = a.Sequence.CompareTo(b.Sequence);
+                return bySequence != 0 ? bySequence : StringComparer.Ordinal.Compare(a.Name, b.Name);
+            });
+            return [.. matched.Select(static item => item.Path)];
         }
         catch (IOException)
         {
@@ -67,6 +85,74 @@ internal sealed class HostLog : IDisposable
         {
             return [];
         }
+    }
+
+    internal static bool TryParseLogFileName(string fileName, out long sequence, out DateTimeOffset timestamp)
+    {
+        sequence = 0;
+        timestamp = default;
+
+        const int minSequenceDigits = 6;
+        const int stampLength = 15; // yyyyMMdd-HHmmss
+        const int minBodyLength = minSequenceDigits + 1 + stampLength;
+
+        if (!fileName.StartsWith(Prefix, StringComparison.Ordinal) || !fileName.EndsWith(Extension, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var body = fileName.AsSpan(Prefix.Length, fileName.Length - Prefix.Length - Extension.Length);
+        if (body.Length < minBodyLength || body[body.Length - stampLength - 1] != '-')
+        {
+            return false;
+        }
+
+        var seqSpan = body[..(body.Length - stampLength - 1)];
+        var stampSpan = body[(body.Length - stampLength)..];
+
+        if (seqSpan.Length < minSequenceDigits || (seqSpan.Length > minSequenceDigits && seqSpan[0] == '0') || !AreAsciiDigits(seqSpan))
+        {
+            return false;
+        }
+
+        if (!long.TryParse(seqSpan, NumberStyles.None, CultureInfo.InvariantCulture, out sequence) || sequence < 1)
+        {
+            sequence = 0;
+            return false;
+        }
+
+        if (stampSpan[8] != '-' || !AreAsciiDigits(stampSpan[..8]) || !AreAsciiDigits(stampSpan[9..]))
+        {
+            sequence = 0;
+            return false;
+        }
+
+        if (!DateTime.TryParseExact(
+            stampSpan,
+            "yyyyMMdd-HHmmss",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out var parsed))
+        {
+            sequence = 0;
+            return false;
+        }
+
+        timestamp = new DateTimeOffset(DateTime.SpecifyKind(parsed, DateTimeKind.Utc));
+        return true;
+    }
+
+    private static bool AreAsciiDigits(ReadOnlySpan<char> chars)
+    {
+        foreach (var ch in chars)
+        {
+            if (ch is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+
+        return chars.Length > 0;
     }
 
     public void Info(string message) => Write("INFO", message, null);
@@ -181,9 +267,9 @@ internal sealed class HostLog : IDisposable
             return 1;
         }
 
-        var name = Path.GetFileName(files[^1]);
-        var digits = name.AsSpan(Prefix.Length, Math.Min(6, name.Length - Prefix.Length));
-        return long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var last) ? last + 1 : files.Count + 1;
+        return TryParseLogFileName(Path.GetFileName(files[^1]), out var last, out _)
+            ? last + 1
+            : files.Count + 1;
     }
 
     private void RemoveOld()
