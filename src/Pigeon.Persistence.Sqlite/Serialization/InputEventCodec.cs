@@ -57,7 +57,7 @@ internal static class InputEventCodec
         UserDropped => new Simulation.UserDropped(),
         CursorApproached => new Simulation.CursorApproached(),
         AbsenceEnded => new Simulation.AbsenceEnded(TimeSpan.FromTicks(ParseNumber(type, payload))),
-        FootingLost => new Simulation.FootingLost((World.Abstractions.DisplacementReason)(int)ParseNumber(type, payload)),
+        FootingLost => ParseFootingLost(type, payload),
         ActionFinished => ParseActionFinished(type, payload),
         QuietChanged => new Simulation.QuietChanged(payload switch
         {
@@ -70,6 +70,17 @@ internal static class InputEventCodec
         _ => throw new InvalidDataException($"Неизвестный тип входа в хранилище: «{type}»."),
     };
 
+    private static Simulation.FootingLost ParseFootingLost(string type, string? payload)
+    {
+        var reason = (World.Abstractions.DisplacementReason)ParseInt32(type, payload);
+        if (!Enum.IsDefined(reason))
+        {
+            throw new InvalidDataException($"Неизвестная причина потери опоры «{payload}» у входа «{type}».");
+        }
+
+        return new Simulation.FootingLost(reason);
+    }
+
     private static Simulation.ActionFinished ParseActionFinished(string type, string? payload)
     {
         var parts = payload?.Split(';') ?? [];
@@ -78,12 +89,39 @@ internal static class InputEventCodec
             throw new InvalidDataException($"Повреждённые данные входа «{type}»: «{payload}».");
         }
 
-        return new Simulation.ActionFinished(
-            (Core.IntentKind)(int)ParseNumber(type, parts[0]),
-            ParseNumber(type, parts[1]),
-            (World.Abstractions.ActionOutcome)(int)ParseNumber(type, parts[2]),
-            parts[3].Length == 0 ? null : (World.Abstractions.ActionFailure)(int)ParseNumber(type, parts[3]));
+        var intent = (Core.IntentKind)ParseInt32(type, parts[0]);
+        if (!Enum.IsDefined(intent))
+        {
+            throw new InvalidDataException($"Неизвестное намерение «{parts[0]}» у входа «{type}».");
+        }
+
+        var startedTick = ParseNumber(type, parts[1]);
+
+        var outcome = (World.Abstractions.ActionOutcome)ParseInt32(type, parts[2]);
+        if (!Enum.IsDefined(outcome))
+        {
+            throw new InvalidDataException($"Неизвестный исход «{parts[2]}» у входа «{type}».");
+        }
+
+        World.Abstractions.ActionFailure? failure = null;
+        if (parts[3].Length > 0)
+        {
+            var parsedFailure = (World.Abstractions.ActionFailure)ParseInt32(type, parts[3]);
+            if (!Enum.IsDefined(parsedFailure))
+            {
+                throw new InvalidDataException($"Неизвестная причина неудачи «{parts[3]}» у входа «{type}».");
+            }
+
+            failure = parsedFailure;
+        }
+
+        return new Simulation.ActionFinished(intent, startedTick, outcome, failure);
     }
+
+    private static int ParseInt32(string type, string? payload) =>
+        int.TryParse(payload, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : throw new InvalidDataException($"Повреждённые данные входа «{type}»: «{payload}».");
 
     private static long ParseNumber(string type, string? payload) =>
         long.TryParse(payload, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)

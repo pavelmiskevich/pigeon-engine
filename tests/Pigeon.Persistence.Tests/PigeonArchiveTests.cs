@@ -140,6 +140,164 @@ public sealed class PigeonArchiveTests
         Assert.Contains("seed", error.Message);
     }
 
+    [Fact]
+    public void Import_RejectsZipBombBeyondUncompressedLimit()
+    {
+        var snapshot = TestDatabase.RunSimulation(4, 100).CreateSnapshot();
+        using var file = new MemoryStream();
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            Write(zip, "manifest.json", ValidManifestJson(snapshot));
+            Write(zip, "snapshot.json", SnapshotSerializer.Serialize(snapshot));
+            Write(zip, "journal.json", new string(' ', PigeonArchive.MaxJournalBytes + 1));
+        }
+
+        file.Position = 0;
+
+        var error = Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+        Assert.Contains("размер", error.Message);
+    }
+
+    [Fact]
+    public void Import_RejectsHostileSimulationOptions()
+    {
+        var baseline = TestDatabase.RunSimulation(5, 100).CreateSnapshot();
+        var hostileCases = new[]
+        {
+            baseline with { Options = new SimulationOptions(TimeSpan.FromTicks(1), 50, 30) },
+            baseline with { Options = new SimulationOptions(TimeSpan.FromMilliseconds(100), int.MaxValue, 30) },
+        };
+
+        foreach (var hostile in hostileCases)
+        {
+            using var file = new MemoryStream();
+            PigeonArchive.Export(file, new PigeonArchiveContent(Card(hostile.Seed), hostile, []));
+            file.Position = 0;
+
+            var error = Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+            Assert.Contains("Параметры симуляции", error.Message);
+        }
+
+        var customOptions = new SimulationOptions(TimeSpan.FromMilliseconds(50), 20, 40);
+        var customSnapshot = baseline with { Options = customOptions };
+        using var customFile = new MemoryStream();
+        PigeonArchive.Export(customFile, new PigeonArchiveContent(Card(customSnapshot.Seed), customSnapshot, []));
+        customFile.Position = 0;
+
+        var imported = PigeonArchive.Import(customFile, customOptions);
+        Assert.Equal(customOptions, imported.Snapshot.Options);
+    }
+
+    [Fact]
+    public void Import_RejectsExcessivePendingOrAffordanceOrJournalCounts()
+    {
+        var baseline = TestDatabase.RunSimulation(6, 100).CreateSnapshot();
+
+        var tooManyPending = baseline with
+        {
+            Pending = [.. Enumerable.Range(1, PigeonArchive.MaxPendingEntries + 1)
+                .Select(i => new JournalEntry(baseline.Tick + i, new UserPoked()))],
+        };
+        using (var file = new MemoryStream())
+        {
+            PigeonArchive.Export(file, new PigeonArchiveContent(Card(baseline.Seed), tooManyPending, []));
+            file.Position = 0;
+            Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+        }
+
+        var tooManyAffordances = baseline with
+        {
+            Affordances = [.. Enumerable.Range(0, PigeonArchive.MaxAffordances + 1)
+                .Select(i => new Pigeon.World.Abstractions.Affordance(
+                    new Pigeon.Core.AffordanceId(i + 1),
+                    new Pigeon.Core.PlaceKey($"p-{i}"),
+                    Pigeon.World.Abstractions.AffordanceKind.PerchSpot,
+                    0.5,
+                    0.1,
+                    TimeSpan.FromSeconds(1)))],
+        };
+        using (var file = new MemoryStream())
+        {
+            PigeonArchive.Export(file, new PigeonArchiveContent(Card(baseline.Seed), tooManyAffordances, []));
+            file.Position = 0;
+            Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+        }
+
+        var tooManyJournalEntries = Enumerable.Range(1, PigeonArchive.MaxJournalEntries + 1)
+            .Select(i => new JournalEntry(baseline.Tick + i, new UserPoked()))
+            .ToArray();
+        using (var file = new MemoryStream())
+        {
+            PigeonArchive.Export(file, new PigeonArchiveContent(Card(baseline.Seed), baseline, tooManyJournalEntries));
+            file.Position = 0;
+            Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+        }
+    }
+
+    [Theory]
+    [InlineData("footing-lost", "99")]
+    [InlineData("footing-lost", "4294967296")]
+    [InlineData("action-finished", "99;1;0;")]
+    [InlineData("action-finished", "0;1;99;")]
+    [InlineData("action-finished", "0;1;1;99")]
+    [InlineData("action-finished", "4294967296;1;0;")]
+    public void Import_RejectsUnknownEnumCodesInJournalAndSnapshot(string eventType, string payload)
+    {
+        var snapshot = TestDatabase.RunSimulation(7, 100).CreateSnapshot();
+        var hostileJournal = $$"""[{"tick":{{snapshot.Tick + 1}},"type":"{{eventType}}","payload":"{{payload}}"}]""";
+
+        using (var file = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                Write(zip, "manifest.json", ValidManifestJson(snapshot));
+                Write(zip, "snapshot.json", SnapshotSerializer.Serialize(snapshot));
+                Write(zip, "journal.json", hostileJournal);
+            }
+
+            file.Position = 0;
+            Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+        }
+
+        var snapshotJson = SnapshotSerializer.Serialize(snapshot);
+        var hostileSnapshot = snapshotJson.Replace(
+            "\"pending\":[]",
+            $"\"pending\":{hostileJournal}",
+            StringComparison.Ordinal);
+        Assert.NotEqual(snapshotJson, hostileSnapshot);
+
+        using (var file = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                Write(zip, "manifest.json", ValidManifestJson(snapshot));
+                Write(zip, "snapshot.json", hostileSnapshot);
+                Write(zip, "journal.json", "[]");
+            }
+
+            file.Position = 0;
+            Assert.Throws<InvalidDataException>(() => PigeonArchive.Import(file));
+        }
+    }
+
+    private static string ValidManifestJson(SimulationSnapshot snapshot)
+    {
+        var card = Card(snapshot.Seed);
+        var manifest = new ArchiveManifestDto(
+            PigeonArchive.FormatName,
+            PigeonArchive.CurrentFormatVersion,
+            SqliteSchemaMigrator.LatestVersion,
+            snapshot.FormatVersion,
+            card.Id.Value,
+            snapshot.Tick,
+            snapshot.JournalLength,
+            card.Name,
+            card.BornAt,
+            (int)card.Plumage,
+            card.SchemaVersion);
+        return JsonSerializer.Serialize(manifest, PersistenceJsonContext.Default.ArchiveManifestDto);
+    }
+
     private static void Write(ZipArchive zip, string name, string json)
     {
         using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new System.Text.UTF8Encoding(false));
