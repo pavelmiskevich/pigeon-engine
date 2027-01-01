@@ -1,0 +1,28 @@
+name: Прототип насеста X11
+on:
+  pull_request:
+    paths:
+      - prototypes/Perch.X11/**
+      - .github/workflows/perch-x11.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  perch-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Зависимости виртуального экрана
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-tk xvfb xauth
+      - name: Подготовка атласа
+        run: dotnet run --project tools/Pigeon.SpriteBake -c Release -- --out artifacts/sprites
+      - name: Движение, перекрытие и исчезновение окна
+        run: xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/python3 prototypes/Perch.X11/measure.py artifacts/sprites
