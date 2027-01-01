@@ -207,11 +207,12 @@ public static class PigeonPainter
         var shadow = metrics.Shadow;
         var radius = (float)(shadow.Radius * k) * (1 - (0.5f * lift));
         var center = new SKPoint(canvas.LocalClipBounds.MidX, canvas.LocalClipBounds.MidY);
+        using var shader = SKShader.CreateRadialGradient(center, radius,
+            [new SKColor(0, 0, 0, (byte)Math.Round(255 * shadow.Alpha * (1 - lift))), SKColors.Transparent], SKShaderTileMode.Clamp);
         using var paint = new SKPaint
         {
             IsAntialias = true,
-            Shader = SKShader.CreateRadialGradient(center, radius,
-                [new SKColor(0, 0, 0, (byte)Math.Round(255 * shadow.Alpha * (1 - lift))), SKColors.Transparent], SKShaderTileMode.Clamp),
+            Shader = shader,
         };
         canvas.Save();
         canvas.Scale(1, shadow.Flatten, center.X, center.Y);

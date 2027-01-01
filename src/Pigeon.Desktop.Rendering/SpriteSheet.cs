@@ -72,13 +72,16 @@ public sealed class SpriteSheet : IDisposable
 
         var image = Path.Combine(Path.GetDirectoryName(jsonPath) ?? ".", (string)meta["image"]!);
         using var encoded = SKImage.FromEncodedData(image) ?? throw new InvalidDataException($"Не читается изображение {image}.");
+        var metrics = ParseMetrics(meta["pigeon"] ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.pigeon."), scale);
+        var raster = encoded.ToRasterImage(ensurePixelData: true)
+            ?? throw new InvalidDataException($"Не удалось декодировать изображение {image}.");
         return new SpriteSheet(
             (string)tag["name"]!,
             scale,
             ((string?)tag["repeat"] ?? "0") == "0",
             frames,
-            ParseMetrics(meta["pigeon"] ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.pigeon."), scale),
-            encoded.ToRasterImage(ensurePixelData: true));
+            metrics,
+            raster);
     }
 
     public void Dispose() => Image.Dispose();

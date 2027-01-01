@@ -51,7 +51,7 @@ public sealed class OverlayWindow : IDisposable
         ArgumentException.ThrowIfNullOrEmpty(className);
 
         var instance = GetModuleHandleW(null);
-        if (RegisteredClasses.Add(className))
+        if (!RegisteredClasses.Contains(className))
         {
             var windowClass = new WindowClass
             {
@@ -65,6 +65,8 @@ public sealed class OverlayWindow : IDisposable
             {
                 throw new InvalidOperationException($"Не удалось зарегистрировать класс окна {className}: {Marshal.GetLastPInvokeError()}.");
             }
+
+            RegisteredClasses.Add(className);
         }
 
         var exStyle = WsExLayered | WsExTopmost | WsExToolWindow | WsExNoActivate | (clickThrough ? WsExTransparent : 0);

@@ -127,4 +127,14 @@ public sealed class SpriteTests : IDisposable
         Assert.Equal(midway, scale.Value(TimeSpan.FromSeconds(1.2)), 1e-12);
         Assert.Equal(1.5, scale.Value(TimeSpan.FromSeconds(1.6)));
     }
+
+    [Fact]
+    public void Sheet_ThrowsInvalidDataExceptionForCorruptPng()
+    {
+        // Повреждённый PNG: после сигнатуры данные обрезаны и не содержат корректного изображения.
+        byte[] corrupt = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
+        File.WriteAllBytes(Path.Combine(_sheets.Directory, "idle@1x.png"), corrupt);
+
+        Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(Path.Combine(_sheets.Directory, "idle@1x.json")));
+    }
 }

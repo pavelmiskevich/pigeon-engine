@@ -55,6 +55,8 @@ internal sealed class PigeonRenderer(OverlayWindow pigeon, OverlayWindow shadow)
             if (_surface is null || _bits != window.Bits)
             {
                 _surface?.Dispose();
+                _surface = null;
+                _bits = IntPtr.Zero;
                 _surface = SKSurface.Create(
                     new SKImageInfo(window.Width, window.Height, SKColorType.Bgra8888, SKAlphaType.Premul), window.Bits, window.Width * 4)
                     ?? throw new InvalidOperationException("Skia не создала поверхность поверх буфера окна.");

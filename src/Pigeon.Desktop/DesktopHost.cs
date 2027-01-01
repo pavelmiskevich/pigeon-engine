@@ -160,6 +160,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     }
                 }
 
+                var quitting = false;
                 if (quiet.IsQuiet)
                 {
                     // Скрытому окну остаётся только WM_CAPTURECHANGED — жесты сброшены на входе,
@@ -208,14 +209,26 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                                     break;
                                 case MenuQuit:
                                     MessageLoop.Quit();
+                                    quitting = true;
                                     break;
+                            }
+
+                            if (quitting)
+                            {
+                                break;
                             }
 
                             // Меню модальное и тянется долго: время берём заново, иначе оставшаяся
                             // итерация цикла передаст локомоции и паузеру время до открытия меню.
                             now = clock.Elapsed;
+                            lastLoop = now;
                         }
                     }
+                }
+
+                if (quitting)
+                {
+                    break;
                 }
 
                 // В тишине окна скрыты и кадров нет (ТЗ §37: 0 fps).
@@ -238,7 +251,9 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 {
                     driver.Pump();
                 }
-                catch (Exception error) when (FaultBoundary.Recoverable(error))
+#pragma warning disable CA1031 // Любое падение тика симуляции (включая OOM) запрещает сохранение состояния.
+                catch (Exception error)
+#pragma warning restore CA1031
                 {
                     throw new SimulationFailedException(error);
                 }
@@ -248,12 +263,11 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 var state = simulation.Pigeon;
                 var body = locomotion.Body;
                 var intent = state.Intent;
-                if (measurement is { Resting: true })
+                if (measurement is not null)
                 {
-                    // Замер покоя: голубь стоит и дышит — клип idle, локомоция не идёт.
+                    // Замер: живая локомоция и ИИ не вмешиваются ни в фазе покоя, ни в фазе движения.
                     body = body.Gait == Gait.Hidden ? body : body with { Gait = Gait.Stand };
                     intent = Pigeon.Core.IntentKind.Groom;
-                    locomotion.Update(now);
                 }
                 else if (!quiet.IsQuiet)
                 {
@@ -265,11 +279,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
 
                 var moving = measurement is { Moving: true };
                 var frame = hidden ? null : stage.Compose(world, body, intent, now);
-                if (now < petted.Until && body.Gait == Gait.Stand && frame is { } content)
-                {
-                    // Поглаженный голубь сидит довольный, пока не кончится пауза.
-                    frame = content with { Clip = "sit", ClipStarted = petted.Since };
-                }
+                frame = DesktopHostRules.ApplyPettedClip(frame, body.Gait, now, petted);
 
                 if (moving && frame is { } walking)
                 {
@@ -279,7 +289,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 }
 
                 lastLoop = now;
-                var animating = moving || (measurement is not { Resting: true } && locomotion.IsMoving) || stage.IsAnimating(now);
+                var animating = moving || (measurement is null && locomotion.IsMoving) || stage.IsAnimating(now);
 
                 if (frame is not { } current)
                 {
@@ -451,4 +461,23 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
             }
         }
     }
+}
+
+/// <summary>Платформо-независимые правила цикла хоста, проверяемые тестами на любой ОС.</summary>
+internal static class DesktopHostRules
+{
+    /// <summary>Поглаживание усаживает стоящего голубя, но не перебивает сон.</summary>
+    public static StageFrame? ApplyPettedClip(StageFrame? frame, Gait gait, TimeSpan now, (TimeSpan Since, TimeSpan Until) petted)
+    {
+        if (frame is { } content && now < petted.Until && gait == Gait.Stand && content.Clip != "sleep")
+        {
+            return content with { Clip = "sit", ClipStarted = petted.Since };
+        }
+
+        return frame;
+    }
+
+    /// <summary>Невосстановимая ошибка или падение симуляции запрещают сохранение состояния на выходе.</summary>
+    public static bool ShouldSaveOnExit(Exception error) =>
+        error is not SimulationFailedException && FaultBoundary.Recoverable(error);
 }
