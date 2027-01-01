@@ -31,8 +31,21 @@ public enum ScreenEdge
 
 /// <param name="Bounds">Границы в физических пикселях виртуального экрана.</param>
 /// <param name="WorkArea">Рабочая область: без панели задач и других закреплённых панелей.</param>
-/// <param name="Scale">Масштаб: 1.0 = 96 DPI.</param>
-public sealed record MonitorState(MonitorKey Key, PixelRect Bounds, PixelRect WorkArea, double Scale, bool IsPrimary);
+/// <param name="Scale">Масштаб: 1.0 = 96 DPI. Конечный и больше нуля — он в знаменателях
+/// всех расчётов мира, нуль или NaN дали бы ∞-насесты и срывы перелётов (#70).</param>
+public sealed record MonitorState(MonitorKey Key, PixelRect Bounds, PixelRect WorkArea, double Scale, bool IsPrimary)
+{
+    // Первичный конструктор входит через инициализатор поля, а with { Scale = … } — через сеттер:
+    // проверка обязана быть на обоих путях (#70).
+    private double _scale = Denominator.Require(Scale, nameof(Scale), $"Монитор «{Key}»");
+
+    /// <summary>Масштаб: конечный и больше нуля — он в знаменателях всех расчётов мира (#70).</summary>
+    public double Scale
+    {
+        get => _scale;
+        init => _scale = Denominator.Require(value, nameof(Scale), $"Монитор «{Key}»");
+    }
+}
 
 /// <summary>Панель задач (ТЗ §11.5) на мониторе <paramref name="Monitor"/>.</summary>
 public sealed record TaskbarState(MonitorKey Monitor, PixelRect Bounds, ScreenEdge Edge);

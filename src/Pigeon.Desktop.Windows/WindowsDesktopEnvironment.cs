@@ -51,7 +51,10 @@ public sealed class WindowsDesktopEnvironment : IDesktopEnvironment
             var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
             if (GetMonitorInfoEx(monitor, ref info))
             {
-                var scale = GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out _) == 0 ? dpiX / 96.0 : 1.0;
+                // Нулевой DPI экран отдаёт на смене масштаба: мир такой масштаб не принимает,
+                // поэтому плохой ответ пробы становится здесь масштабом по умолчанию (#70).
+                var scale = ScreenScale.Normalize(
+                    GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out _) == 0 ? dpiX / 96.0 : 1.0);
                 monitors.Add(new MonitorState(
                     KeyOf(info.Device), ToRect(info.Monitor), ToRect(info.Work), scale, (info.Flags & MonitorInfoFPrimary) != 0));
             }
