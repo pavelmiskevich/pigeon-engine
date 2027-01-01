@@ -118,6 +118,20 @@ public sealed class DesktopWorldTests
     }
 
     [Fact]
+    public void LosingMonitorEnumerationToExactEmptyTopology_EmitsRecoveryCapabilityChanged()
+    {
+        var (world, desktop) = Create(FakeDesktop.LaptopOnly());
+
+        desktop.Topology = DesktopTopology.Empty;
+        var lost = world.Refresh();
+        Assert.Contains(new CapabilityChanged(Capability.MonitorEnumeration, false), lost);
+
+        desktop.Topology = FakeDesktop.LaptopOnly();
+        var back = world.Refresh();
+        Assert.Contains(new CapabilityChanged(Capability.MonitorEnumeration, true), back);
+    }
+
+    [Fact]
     public void LosingTaskbarGeometry_TurnsTheTaskbarIntoAFloor()
     {
         var (world, desktop) = Create(FakeDesktop.LaptopOnly());

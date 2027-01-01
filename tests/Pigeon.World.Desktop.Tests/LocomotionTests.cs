@@ -280,6 +280,61 @@ public sealed class LocomotionTests
         Assert.NotEqual(x, locomotion.Body.X, 1e-9);
     }
 
+    [Fact]
+    public void Relocating_BetweenVerticallyStackedMonitors_ArcsAboveTargetFloor()
+    {
+        var top = new MonitorState(FakeDesktop.External, new(0, 0, 1920, 1080), new(0, 0, 1920, 1040), 1.0, IsPrimary: false);
+        var bottom = new MonitorState(FakeDesktop.Laptop, new(0, 1080, 1920, 1080), new(0, 1080, 1920, 1040), 1.0, IsPrimary: true);
+        var topology = new DesktopTopology([bottom, top], [], TaskbarsKnown: true);
+        var (world, locomotion, _) = Create(topology);
+        var run = new Run(locomotion);
+        run.For(Frame);
+        Assert.Equal(FakeDesktop.Laptop, world.PigeonMonitor);
+
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 3);
+        run.For(TimeSpan.FromSeconds(15));
+
+        var flying = run.Bodies.Where(b => b.Gait == Gait.Fly).ToList();
+        Assert.NotEmpty(flying);
+        Assert.DoesNotContain(Gait.Hidden, run.Gaits);
+        Assert.True(flying.Min(b => b.Y) < 1040, $"Вершина дуги должна быть выше пола верхнего монитора (min Y = {flying.Min(b => b.Y)}).");
+        Assert.Equal(FakeDesktop.External, world.PigeonMonitor);
+        Assert.Equal(1040, locomotion.Body.Y);
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+    }
+
+    [Fact]
+    public void Relocating_AcrossGapWithDifferentScales_UsesTargetScaleForEntryAndUpdatesMonitorOnHiddenLeg()
+    {
+        var laptop = FakeDesktop.LaptopScreen(); // scale 1.75, X=0..2560
+        var external = FakeDesktop.ExternalScreen(x: 3200); // scale 1.0, X=3200..5120, floor Y=1080
+        var topology = new DesktopTopology([laptop, external], [FakeDesktop.LaptopTaskbar], TaskbarsKnown: true);
+        var (world, locomotion, _) = Create(topology);
+        var run = new Run(locomotion);
+        run.For(Frame);
+
+        locomotion.Execute(IntentKind.Relocate, Territory(world), 3);
+        run.For(TimeSpan.FromSeconds(20));
+
+        var hiddenBodies = run.Bodies.Where(b => b.Gait == Gait.Hidden).ToList();
+        Assert.NotEmpty(hiddenBodies);
+        Assert.All(hiddenBodies, b =>
+        {
+            Assert.Equal(FakeDesktop.External, b.Monitor);
+            Assert.Equal(1080, b.GroundY);
+            // Вход считается с масштабом to.Scale (1.0), т.е. X = 3200 - 120 = 3080, Y = 1080 - 150 = 930.
+            Assert.Equal(3080, b.X, 1e-6);
+            Assert.Equal(930, b.Y, 1e-6);
+        });
+
+        var firstAfterHidden = run.Bodies
+            .SkipWhile(b => b.Gait != Gait.Hidden)
+            .SkipWhile(b => b.Gait == Gait.Hidden)
+            .First();
+        Assert.Equal(FakeDesktop.External, firstAfterHidden.Monitor);
+        Assert.Equal(1080, firstAfterHidden.GroundY);
+    }
+
     private static AffordanceId Territory(DesktopWorld world) =>
         world.Current().Single(a => a.Kind == AffordanceKind.TerritoryZone).Id;
 

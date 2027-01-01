@@ -65,6 +65,7 @@ public sealed class DesktopWorld : IAffordanceSource
     private readonly IDesktopEnvironment _environment;
     private readonly IReadOnlyList<CapabilityCheck> _probed;
     private IReadOnlyList<Affordance> _affordances = [];
+    private bool _initialized;
 
     /// <param name="probed">Проба при запуске (ICapabilityProbe): без C1–C4 оверлея уровень L2 недоступен.</param>
     public DesktopWorld(IDesktopEnvironment environment, IReadOnlyList<CapabilityCheck> probed, CursorSettings? cursor = null)
@@ -131,7 +132,7 @@ public sealed class DesktopWorld : IAffordanceSource
 
         var hadMonitors = before.Monitors.Count > 0;
         var hasMonitors = after.Monitors.Count > 0;
-        if (hadMonitors != hasMonitors && before != DesktopTopology.Empty)
+        if (_initialized && hadMonitors != hasMonitors)
         {
             events.Add(new CapabilityChanged(Capability.MonitorEnumeration, hasMonitors));
         }
@@ -153,6 +154,7 @@ public sealed class DesktopWorld : IAffordanceSource
 
         PlacePigeon(before, events);
         _affordances = BuildAffordances();
+        _initialized = true;
         return events;
     }
 

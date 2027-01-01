@@ -63,4 +63,18 @@ public sealed class ScreenSurfacesTests
 
         Assert.Empty(ScreenSurfaces.Compute(new DesktopTopology([tiny], [], TaskbarsKnown: true)));
     }
+
+    [Fact]
+    public void NarrowBottomTaskbar_FallsBackToMonitorFloor()
+    {
+        var monitor = FakeDesktop.ExternalScreen(x: 0);
+        var narrowBar = new TaskbarState(FakeDesktop.External, new PixelRect(0, 1032, 40, 48), ScreenEdge.Bottom);
+        var topology = new DesktopTopology([monitor], [narrowBar], TaskbarsKnown: true);
+
+        var surface = Assert.Single(ScreenSurfaces.Compute(topology));
+
+        Assert.Equal(SurfaceKind.Floor, surface.Kind);
+        Assert.Equal(1080, surface.Y);
+        Assert.Equal((0, 1920), (surface.Left, surface.Right));
+    }
 }

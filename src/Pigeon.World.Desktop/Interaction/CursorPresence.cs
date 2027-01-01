@@ -82,6 +82,9 @@ public sealed class CursorPresence(CursorSettings? settings = null)
         {
             Position = null;
             _lastSeen = null;
+            _lastMoved = null;
+            _speed = 0.0;
+            _farSince = null;
             IsNear = false;
             return false;
         }

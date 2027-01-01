@@ -46,15 +46,13 @@ public static class ScreenSurfaces
         foreach (var monitor in topology.Monitors)
         {
             var bottomBar = topology.Taskbars.FirstOrDefault(t => t.Monitor == monitor.Key && t.Edge == ScreenEdge.Bottom);
-            if (bottomBar is not null)
+            if (bottomBar is not null && TryAdd(surfaces, monitor, SurfaceKind.Taskbar, "taskbar", bottomBar.Bounds.Y, Span(bottomBar.Bounds, monitor)))
             {
-                Add(surfaces, monitor, SurfaceKind.Taskbar, "taskbar", bottomBar.Bounds.Y, Span(bottomBar.Bounds, monitor));
+                continue;
             }
-            else
-            {
-                var work = monitor.WorkArea;
-                Add(surfaces, monitor, SurfaceKind.Floor, "floor", work.Y + work.Height, (work.X, work.X + work.Width));
-            }
+
+            var work = monitor.WorkArea;
+            TryAdd(surfaces, monitor, SurfaceKind.Floor, "floor", work.Y + work.Height, (work.X, work.X + work.Width));
         }
 
         return surfaces;
@@ -62,14 +60,17 @@ public static class ScreenSurfaces
 
     public static PlaceKey MonitorPlace(MonitorKey monitor) => new($"desktop/{monitor.Value}");
 
-    private static void Add(List<Surface> surfaces, MonitorState monitor, SurfaceKind kind, string name, int y, (int Left, int Right) span)
+    private static bool TryAdd(List<Surface> surfaces, MonitorState monitor, SurfaceKind kind, string name, int y, (int Left, int Right) span)
     {
         var surface = new Surface(
             new PlaceKey($"{MonitorPlace(monitor.Key).Value}/{name}"), kind, monitor.Key, y, span.Left, span.Right, monitor.Scale);
-        if (surface.LogicalLength >= MinLogicalLength)
+        if (surface.LogicalLength < MinLogicalLength)
         {
-            surfaces.Add(surface);
+            return false;
         }
+
+        surfaces.Add(surface);
+        return true;
     }
 
     private static (int Left, int Right) Span(PixelRect rect, MonitorState monitor) =>
