@@ -122,9 +122,14 @@ def measure(folder):
             label.configure(image=fly)
         bird.geometry(f"+{bx}+{by}")
         bird.lift()
+        # Обработка очереди Tk может завершиться раньше, чем X-сервер подтвердит
+        # перемещение окна. В задержку включаем доставку нового положения обратно.
         root.update()
+        while (bird.winfo_rootx(), bird.winfo_rooty()) != (bx, by):
+            if time.perf_counter() > until:
+                raise TimeoutError(f"Окно осталось в {bird.winfo_rootx(), bird.winfo_rooty()}, ожидалось {bx, by}")
+            root.update()
         elapsed = (time.perf_counter_ns() - start) / 1e6
-        assert (bird.winfo_rootx(), bird.winfo_rooty()) == (bx, by)
         events.clear()
         if not span:
             for step in range(1, 9):
