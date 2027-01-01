@@ -1,0 +1,236 @@
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms</value>
+  </resheader>
+  <data xml:space="preserve" name="Settings">
+    <value>Pigeon settings</value>
+  </data>
+  <data xml:space="preserve" name="Name">
+    <value>Pigeon name</value>
+  </data>
+  <data xml:space="preserve" name="Startup">
+    <value>Start when I sign in to Windows</value>
+  </data>
+  <data xml:space="preserve" name="NoStartup">
+    <value>Startup is unavailable</value>
+  </data>
+  <data xml:space="preserve" name="Developer">
+    <value>Developer mode until the window closes</value>
+  </data>
+  <data xml:space="preserve" name="Quiet">
+    <value>Quiet mode (applies immediately)</value>
+  </data>
+  <data xml:space="preserve" name="Hour">
+    <value>One hour</value>
+  </data>
+  <data xml:space="preserve" name="Morning">
+    <value>Until morning</value>
+  </data>
+  <data xml:space="preserve" name="Resume">
+    <value>Resume</value>
+  </data>
+  <data xml:space="preserve" name="Advisors">
+    <value>Advisors are off</value>
+  </data>
+  <data xml:space="preserve" name="Save">
+    <value>Save</value>
+  </data>
+  <data xml:space="preserve" name="Close">
+    <value>Close</value>
+  </data>
+  <data xml:space="preserve" name="NameError">
+    <value>Enter a name from 1 to {0} characters long.</value>
+  </data>
+  <data xml:space="preserve" name="DeveloperTitle">
+    <value>Developer mode</value>
+  </data>
+  <data xml:space="preserve" name="Factors">
+    <value>Last decision · score and leading factors · ● selected</value>
+  </data>
+  <data xml:space="preserve" name="Speed">
+    <value>Simulation speed</value>
+  </data>
+  <data xml:space="preserve" name="SaveError">
+    <value>Some changes could not be saved. Check the log.</value>
+  </data>
+  <data xml:space="preserve" name="Tray">
+    <value>Pigeon · {0}</value>
+  </data>
+  <data xml:space="preserve" name="Show">
+    <value>Show pigeon</value>
+  </data>
+  <data xml:space="preserve" name="Hide">
+    <value>Hide pigeon</value>
+  </data>
+  <data xml:space="preserve" name="QuietHour">
+    <value>Quiet for one hour</value>
+  </data>
+  <data xml:space="preserve" name="QuietMorning">
+    <value>Quiet until morning</value>
+  </data>
+  <data xml:space="preserve" name="OpenSettings">
+    <value>Settings…</value>
+  </data>
+  <data xml:space="preserve" name="Quit">
+    <value>Exit</value>
+  </data>
+  <data xml:space="preserve" name="Ready">
+    <value>Pigeon is on monitor {0}, level {1}. Right-click the pigeon for the menu.</value>
+  </data>
+  <data xml:space="preserve" name="State">
+    <value>Tick {0}    ·    ×{1}    ·    {2}    ·    {3}</value>
+  </data>
+  <data xml:space="preserve" name="Needs">
+    <value>Fatigue {0:P0}     Boredom {1:P0}     Attention {2:P0}</value>
+  </data>
+  <data xml:space="preserve" name="Mood">
+    <value>Valence {0:F2}     Arousal {1:F2}     Stress {2:F2}</value>
+  </data>
+  <data xml:space="preserve" name="Waiting">
+    <value>Waiting for the first decision…</value>
+  </data>
+  <data xml:space="preserve" name="NoOptions">
+    <value>No options available. Selected {0}.</value>
+  </data>
+  <data xml:space="preserve" name="English">
+    <value>English interface (снимите для русского)</value>
+  </data>
+  <data xml:space="preserve" name="Unsupported">
+    <value>Pigeon.Desktop currently runs only on Windows.</value>
+  </data>
+  <data xml:space="preserve" name="Sprites">
+    <value>Pigeon sprite sheets are missing. Build them with {0}</value>
+  </data>
+  <data xml:space="preserve" name="LoadError">
+    <value>Could not open pigeon storage ({0}). See the log in {1}.</value>
+  </data>
+  <data xml:space="preserve" name="Fatal">
+    <value>Pigeon stopped due to an error ({0}). See the log in {1}.</value>
+  </data>
+  <data xml:space="preserve" name="Pet">
+    <value>Pigeon</value>
+  </data>
+  <data xml:space="preserve" name="IntentWander">
+    <value>Wander</value>
+  </data>
+  <data xml:space="preserve" name="IntentRest">
+    <value>Rest</value>
+  </data>
+  <data xml:space="preserve" name="IntentSleep">
+    <value>Sleep</value>
+  </data>
+  <data xml:space="preserve" name="IntentExplore">
+    <value>Explore</value>
+  </data>
+  <data xml:space="preserve" name="IntentObserve">
+    <value>Observe</value>
+  </data>
+  <data xml:space="preserve" name="IntentSeekAttention">
+    <value>Seek attention</value>
+  </data>
+  <data xml:space="preserve" name="IntentFollowTarget">
+    <value>Follow target</value>
+  </data>
+  <data xml:space="preserve" name="IntentPlay">
+    <value>Play</value>
+  </data>
+  <data xml:space="preserve" name="IntentGroom">
+    <value>Groom</value>
+  </data>
+  <data xml:space="preserve" name="IntentRelocate">
+    <value>Relocate</value>
+  </data>
+  <data xml:space="preserve" name="IntentFlee">
+    <value>Flee</value>
+  </data>
+  <data xml:space="preserve" name="MoodContent">
+    <value>Content</value>
+  </data>
+  <data xml:space="preserve" name="MoodHappy">
+    <value>Happy</value>
+  </data>
+  <data xml:space="preserve" name="MoodPlayful">
+    <value>Playful</value>
+  </data>
+  <data xml:space="preserve" name="MoodExcited">
+    <value>Excited</value>
+  </data>
+  <data xml:space="preserve" name="MoodBored">
+    <value>Bored</value>
+  </data>
+  <data xml:space="preserve" name="MoodGrumpy">
+    <value>Grumpy</value>
+  </data>
+  <data xml:space="preserve" name="MoodAnxious">
+    <value>Anxious</value>
+  </data>
+  <data xml:space="preserve" name="MoodStartled">
+    <value>Startled</value>
+  </data>
+  <data xml:space="preserve" name="MoodSleepy">
+    <value>Sleepy</value>
+  </data>
+  <data xml:space="preserve" name="Score">
+    <value>{0} {1}{2}    {3:F3}    {4}</value>
+  </data>
+  <data xml:space="preserve" name="Factor">
+    <value>{0} {1:F2}</value>
+  </data>
+  <data xml:space="preserve" name="Factor.need.fatigue">
+    <value>fatigue</value>
+  </data>
+  <data xml:space="preserve" name="Factor.need.boredom">
+    <value>boredom</value>
+  </data>
+  <data xml:space="preserve" name="Factor.need.attention">
+    <value>attention</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood.valence">
+    <value>valence</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood.arousal">
+    <value>arousal</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood.stress">
+    <value>stress</value>
+  </data>
+  <data xml:space="preserve" name="Factor.target.attractiveness">
+    <value>appeal</value>
+  </data>
+  <data xml:space="preserve" name="Factor.target.risk">
+    <value>risk</value>
+  </data>
+  <data xml:space="preserve" name="Factor.target.travel">
+    <value>travel</value>
+  </data>
+  <data xml:space="preserve" name="Factor.personality">
+    <value>personality</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood">
+    <value>mood</value>
+  </data>
+  <data xml:space="preserve" name="Factor.novelty">
+    <value>novelty</value>
+  </data>
+  <data xml:space="preserve" name="Factor.home">
+    <value>home</value>
+  </data>
+  <data xml:space="preserve" name="Factor.advisor">
+    <value>advisor</value>
+  </data>
+  <data xml:space="preserve" name="Factor.momentum">
+    <value>momentum</value>
+  </data>
+  <data xml:space="preserve" name="Factor.constant">
+    <value>constant</value>
+  </data>
+</root>

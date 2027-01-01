@@ -1,0 +1,236 @@
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms</value>
+  </resheader>
+  <data xml:space="preserve" name="Settings">
+    <value>Настройки голубя</value>
+  </data>
+  <data xml:space="preserve" name="Name">
+    <value>Имя голубя</value>
+  </data>
+  <data xml:space="preserve" name="Startup">
+    <value>Запускать при входе в Windows</value>
+  </data>
+  <data xml:space="preserve" name="NoStartup">
+    <value>Автозапуск недоступен</value>
+  </data>
+  <data xml:space="preserve" name="Developer">
+    <value>Режим разработчика до закрытия окна</value>
+  </data>
+  <data xml:space="preserve" name="Quiet">
+    <value>Тишина (применяется сразу)</value>
+  </data>
+  <data xml:space="preserve" name="Hour">
+    <value>На час</value>
+  </data>
+  <data xml:space="preserve" name="Morning">
+    <value>До утра</value>
+  </data>
+  <data xml:space="preserve" name="Resume">
+    <value>Отменить</value>
+  </data>
+  <data xml:space="preserve" name="Advisors">
+    <value>Советники отключены</value>
+  </data>
+  <data xml:space="preserve" name="Save">
+    <value>Сохранить</value>
+  </data>
+  <data xml:space="preserve" name="Close">
+    <value>Закрыть</value>
+  </data>
+  <data xml:space="preserve" name="NameError">
+    <value>Введите имя длиной от 1 до {0} символов.</value>
+  </data>
+  <data xml:space="preserve" name="DeveloperTitle">
+    <value>Режим разработчика</value>
+  </data>
+  <data xml:space="preserve" name="Factors">
+    <value>Последнее решение · оценка и ведущие факторы · ● выбор</value>
+  </data>
+  <data xml:space="preserve" name="Speed">
+    <value>Время симуляции</value>
+  </data>
+  <data xml:space="preserve" name="SaveError">
+    <value>Не всё удалось сохранить. Проверьте журнал.</value>
+  </data>
+  <data xml:space="preserve" name="Tray">
+    <value>Голубь · {0}</value>
+  </data>
+  <data xml:space="preserve" name="Show">
+    <value>Показать голубя</value>
+  </data>
+  <data xml:space="preserve" name="Hide">
+    <value>Спрятать голубя</value>
+  </data>
+  <data xml:space="preserve" name="QuietHour">
+    <value>Тихо на час</value>
+  </data>
+  <data xml:space="preserve" name="QuietMorning">
+    <value>Тихо до утра</value>
+  </data>
+  <data xml:space="preserve" name="OpenSettings">
+    <value>Настройки…</value>
+  </data>
+  <data xml:space="preserve" name="Quit">
+    <value>Выход</value>
+  </data>
+  <data xml:space="preserve" name="Ready">
+    <value>Голубь на мониторе {0}, уровень {1}. Меню — правый клик по голубю.</value>
+  </data>
+  <data xml:space="preserve" name="State">
+    <value>Тик {0}    ·    ×{1}    ·    {2}    ·    {3}</value>
+  </data>
+  <data xml:space="preserve" name="Needs">
+    <value>Усталость {0:P0}     Скука {1:P0}     Внимание {2:P0}</value>
+  </data>
+  <data xml:space="preserve" name="Mood">
+    <value>Тон {0:F2}     Возбуждение {1:F2}     Стресс {2:F2}</value>
+  </data>
+  <data xml:space="preserve" name="Waiting">
+    <value>Ожидание первого решения…</value>
+  </data>
+  <data xml:space="preserve" name="NoOptions">
+    <value>Нет доступных вариантов. Выбрано {0}.</value>
+  </data>
+  <data xml:space="preserve" name="English">
+    <value>Интерфейс на английском (English)</value>
+  </data>
+  <data xml:space="preserve" name="Unsupported">
+    <value>Pigeon.Desktop пока работает только в Windows.</value>
+  </data>
+  <data xml:space="preserve" name="Sprites">
+    <value>Не найдены листы голубя. Соберите их командой {0}</value>
+  </data>
+  <data xml:space="preserve" name="LoadError">
+    <value>Хранилище голубя не открылось ({0}). Подробности в журнале {1}.</value>
+  </data>
+  <data xml:space="preserve" name="Fatal">
+    <value>Голубь остановлен ошибкой ({0}). Подробности в журнале {1}.</value>
+  </data>
+  <data xml:space="preserve" name="Pet">
+    <value>Голубь</value>
+  </data>
+  <data xml:space="preserve" name="IntentWander">
+    <value>Прогулка</value>
+  </data>
+  <data xml:space="preserve" name="IntentRest">
+    <value>Отдых</value>
+  </data>
+  <data xml:space="preserve" name="IntentSleep">
+    <value>Сон</value>
+  </data>
+  <data xml:space="preserve" name="IntentExplore">
+    <value>Исследование</value>
+  </data>
+  <data xml:space="preserve" name="IntentObserve">
+    <value>Наблюдение</value>
+  </data>
+  <data xml:space="preserve" name="IntentSeekAttention">
+    <value>Привлечение внимания</value>
+  </data>
+  <data xml:space="preserve" name="IntentFollowTarget">
+    <value>Следование за целью</value>
+  </data>
+  <data xml:space="preserve" name="IntentPlay">
+    <value>Игра</value>
+  </data>
+  <data xml:space="preserve" name="IntentGroom">
+    <value>Чистка перьев</value>
+  </data>
+  <data xml:space="preserve" name="IntentRelocate">
+    <value>Перелёт</value>
+  </data>
+  <data xml:space="preserve" name="IntentFlee">
+    <value>Бегство</value>
+  </data>
+  <data xml:space="preserve" name="MoodContent">
+    <value>Спокоен</value>
+  </data>
+  <data xml:space="preserve" name="MoodHappy">
+    <value>Доволен</value>
+  </data>
+  <data xml:space="preserve" name="MoodPlayful">
+    <value>Игрив</value>
+  </data>
+  <data xml:space="preserve" name="MoodExcited">
+    <value>Возбуждён</value>
+  </data>
+  <data xml:space="preserve" name="MoodBored">
+    <value>Скучает</value>
+  </data>
+  <data xml:space="preserve" name="MoodGrumpy">
+    <value>Ворчит</value>
+  </data>
+  <data xml:space="preserve" name="MoodAnxious">
+    <value>Тревожится</value>
+  </data>
+  <data xml:space="preserve" name="MoodStartled">
+    <value>Испуган</value>
+  </data>
+  <data xml:space="preserve" name="MoodSleepy">
+    <value>Сонный</value>
+  </data>
+  <data xml:space="preserve" name="Score">
+    <value>{0} {1}{2}    {3:F3}    {4}</value>
+  </data>
+  <data xml:space="preserve" name="Factor">
+    <value>{0} {1:F2}</value>
+  </data>
+  <data xml:space="preserve" name="Factor.need.fatigue">
+    <value>усталость</value>
+  </data>
+  <data xml:space="preserve" name="Factor.need.boredom">
+    <value>скука</value>
+  </data>
+  <data xml:space="preserve" name="Factor.need.attention">
+    <value>внимание</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood.valence">
+    <value>тон</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood.arousal">
+    <value>возбуждение</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood.stress">
+    <value>стресс</value>
+  </data>
+  <data xml:space="preserve" name="Factor.target.attractiveness">
+    <value>привлекательность</value>
+  </data>
+  <data xml:space="preserve" name="Factor.target.risk">
+    <value>риск</value>
+  </data>
+  <data xml:space="preserve" name="Factor.target.travel">
+    <value>путь</value>
+  </data>
+  <data xml:space="preserve" name="Factor.personality">
+    <value>характер</value>
+  </data>
+  <data xml:space="preserve" name="Factor.mood">
+    <value>настроение</value>
+  </data>
+  <data xml:space="preserve" name="Factor.novelty">
+    <value>новизна</value>
+  </data>
+  <data xml:space="preserve" name="Factor.home">
+    <value>дом</value>
+  </data>
+  <data xml:space="preserve" name="Factor.advisor">
+    <value>советник</value>
+  </data>
+  <data xml:space="preserve" name="Factor.momentum">
+    <value>инерция</value>
+  </data>
+  <data xml:space="preserve" name="Factor.constant">
+    <value>постоянный</value>
+  </data>
+</root>

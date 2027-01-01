@@ -49,6 +49,7 @@ internal static class Startup
 [SupportedOSPlatform("windows")]
 internal sealed class DesktopControls(PetSession session, HostLog log, SimulationClock clock) : IDisposable
 {
+    private const short Language = 17;
     private const short Name = 10;
     private const short Auto = 11;
     private const short Developer = 12;
@@ -82,20 +83,22 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
             log.Warn("Автозапуск недоступен.", error);
         }
 
-        _settings = new ToolDialog("Настройки голубя", 248, 185,
-            Label(-1, 10, 9, 226, 11, "Имя голубя"),
+        _settings = new ToolDialog(Ui.Text("Settings"), 248, 204,
+            Label(-1, 10, 9, 226, 11, Ui.Text("Name")),
             Edit(Name, 10, 22, 228, session.Identity.Name),
-            _startupReadable ? Check(Auto, 10, 44, 228, "Запускать при входе в Windows")
-                : Label(-1, 10, 44, 228, 12, "Автозапуск недоступен"),
-            Check(Developer, 10, 61, 228, "Режим разработчика до закрытия окна"),
-            Label(-1, 10, 81, 228, 12, "Тишина (применяется сразу)"),
-            Button(Hour, 10, 96, 72, "На час"),
-            Button(Morning, 88, 96, 72, "До утра"),
-            Button(Resume, 166, 96, 72, "Отменить"),
-            Label(-1, 10, 118, 228, 12, "Советники отключены"),
-            Label(Error, 10, 132, 228, 22, ""),
-            Button(1, 88, 159, 72, "Сохранить"),
-            Button(2, 166, 159, 72, "Закрыть"));
+            _startupReadable ? Check(Auto, 10, 44, 228, Ui.Text("Startup"))
+                : Label(-1, 10, 44, 228, 12, Ui.Text("NoStartup")),
+            Check(Developer, 10, 61, 228, Ui.Text("Developer")),
+            Label(-1, 10, 81, 228, 12, Ui.Text("Quiet")),
+            Button(Hour, 10, 96, 72, Ui.Text("Hour")),
+            Button(Morning, 88, 96, 72, Ui.Text("Morning")),
+            Button(Resume, 166, 96, 72, Ui.Text("Resume")),
+            Label(-1, 10, 118, 228, 12, Ui.Text("Advisors")),
+            Check(Language, 10, 133, 228, Ui.Text("English")),
+            Label(Error, 10, 151, 228, 22, ""),
+            Button(1, 88, 178, 72, Ui.Text("Save")),
+            Button(2, 166, 178, 72, Ui.Text("Close")));
+        _settings.Check(Language, Ui.English);
         _settings.Check(Developer, _developer is not null);
         if (_startupReadable)
         {
@@ -163,7 +166,7 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
         var name = dialog.GetText(Name, PetIdentity.MaxNameLength);
         if (string.IsNullOrWhiteSpace(name) || name.Length > PetIdentity.MaxNameLength)
         {
-            dialog.SetText(Error, $"Введите имя длиной от 1 до {PetIdentity.MaxNameLength} символов.");
+            dialog.SetText(Error, Ui.Format("NameError", PetIdentity.MaxNameLength));
             return;
         }
 
@@ -179,17 +182,24 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
                 Startup.Change(dialog.Checked(Auto));
             }
 
+            var english = dialog.Checked(Language);
+            if (Ui.English != english)
+            {
+                Ui.Save(Path.GetDirectoryName(session.DatabasePath)!, english);
+                CloseDeveloper();
+            }
+
             if (dialog.Checked(Developer))
             {
-                _developer ??= new ToolDialog("Режим разработчика", 370, 248,
+                _developer ??= new ToolDialog(Ui.Text("DeveloperTitle"), 370, 248,
                     Label(10, 10, 10, 350, 47, ""),
-                    Label(-1, 10, 60, 350, 12, "Последнее решение · оценка и ведущие факторы · ● выбор"),
+                    Label(-1, 10, 60, 350, 12, Ui.Text("Factors")),
                     Report(11, 10, 75, 350, 132),
-                    Label(-1, 10, 225, 90, 13, "Время симуляции"),
+                    Label(-1, 10, 225, 90, 13, Ui.Text("Speed")),
                     Button(21, 105, 222, 46, "×1"),
                     Button(22, 157, 222, 46, "×2"),
                     Button(24, 209, 222, 46, "×4"),
-                    Button(2, 288, 222, 72, "Закрыть"));
+                    Button(2, 288, 222, 72, Ui.Text("Close")));
                 _developer.Show();
             }
             else
@@ -202,7 +212,7 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
         catch (Exception error) when (FaultBoundary.Recoverable(error))
         {
             log.Warn("Настройки сохранены не полностью.", error);
-            dialog.SetText(Error, "Не всё удалось сохранить. Проверьте журнал.");
+            dialog.SetText(Error, Ui.Text("SaveError"));
         }
     }
 

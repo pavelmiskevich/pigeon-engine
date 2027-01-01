@@ -22,7 +22,7 @@ Console.OutputEncoding = Encoding.UTF8;
 
 if (!OperatingSystem.IsWindows())
 {
-    Console.Error.WriteLine("Pigeon.Desktop: пока есть только для Windows (MVP-1).");
+    Console.Error.WriteLine(Ui.Text("Unsupported"));
     return 2;
 }
 
@@ -34,6 +34,7 @@ var data = Option("--data")
     ?? (measure is not null
         ? Path.Combine(Path.GetTempPath(), "pigeon-measure-" + Guid.NewGuid().ToString("N"))
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pigeon"));
+Ui.Load(data);
 LogRedaction.Protect(data);
 using var log = new HostLog(Path.Combine(data, "logs"));
 
@@ -49,7 +50,7 @@ var sprites = Option("--sprites") ?? FindSprites();
 if (sprites is null)
 {
     log.Error("Не найдены листы спрайтов голубя.");
-    Console.Error.WriteLine("Не найдены листы голубя. Соберите их: dotnet run --project tools/Pigeon.SpriteBake -c Release");
+    Console.Error.WriteLine(Ui.Format("Sprites", "dotnet run --project tools/Pigeon.SpriteBake -c Release"));
     return 2;
 }
 
@@ -67,7 +68,7 @@ catch (Exception error)
 #pragma warning restore CA1031
 {
     log.Error("Хранилище голубя не открылось.", error);
-    Console.Error.WriteLine($"Хранилище голубя не открылось: {error.GetType().Name}. Подробности — в журнале {Path.Combine(data, "logs")}.");
+    Console.Error.WriteLine(Ui.Format("LoadError", error.GetType().Name, Path.Combine(data, "logs")));
     return 3;
 }
 
@@ -85,7 +86,7 @@ catch (Exception error)
 {
     saveOnExit = error is not SimulationFailedException;
     log.Error("Голубь остановлен ошибкой.", error);
-    Console.Error.WriteLine($"Голубь остановлен ошибкой: {error.GetType().Name}. Подробности — в журнале {Path.Combine(data, "logs")}.");
+    Console.Error.WriteLine(Ui.Format("Fatal", error.GetType().Name, Path.Combine(data, "logs")));
     return 3;
 }
 finally

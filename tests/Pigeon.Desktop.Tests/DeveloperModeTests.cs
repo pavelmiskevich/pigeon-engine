@@ -41,16 +41,16 @@ public sealed class DeveloperModeTests
                 expected.Advance(TimeSpan.FromMilliseconds(250));
             }
 
-            Assert.Contains(observed.Pigeon.Intent.ToString(), DeveloperReport.State(observed, rate), StringComparison.Ordinal);
+            Assert.Contains(Ui.Text("Intent" + observed.Pigeon.Intent), DeveloperReport.State(observed, rate), StringComparison.Ordinal);
             var report = DeveloperReport.Scores(observed.LastDecision);
             if (observed.LastDecision is { } decision)
             {
                 foreach (var option in decision.Scores)
                 {
-                    Assert.Contains(option.Intent.ToString(), report, StringComparison.Ordinal);
+                    Assert.Contains(Ui.Text("Intent" + option.Intent), report, StringComparison.Ordinal);
                     foreach (var factor in option.LeadingFactors())
                     {
-                        Assert.Contains(factor.Key, report, StringComparison.Ordinal);
+                        Assert.Contains(Ui.Text("Factor." + factor.Key), report, StringComparison.Ordinal);
                     }
                 }
             }

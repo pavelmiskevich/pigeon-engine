@@ -48,6 +48,12 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
+    public void ChangeCaption(string caption)
+    {
+        _data.Tip = caption;
+        Shell_NotifyIconW(1, ref _data);
+    }
+
     public bool TakeRequest()
     {
         var requested = _requested;
