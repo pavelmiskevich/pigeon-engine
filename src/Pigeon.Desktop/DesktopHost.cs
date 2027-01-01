@@ -61,7 +61,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
     {
         MessageLoop.EnablePerMonitorDpi();
 
-        var probe = new WindowsCapabilityProbe().Probe();
+        var probe = new WindowsCapabilityProbe().ProbeScreenWorld();
         var world = new DesktopWorld(new WindowsDesktopEnvironment(), probe.Checks);
         world.Refresh();
 
@@ -143,7 +143,9 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
             try
             {
                 var now = clock.Elapsed;
-                if (now - lastRefresh >= WorldRefresh)
+                // Обе очереди сбрасываются за один проход. Периодический опрос страхует потерю события.
+                var changedDisplay = pigeon.TakeDisplayChange() | shadow.TakeDisplayChange();
+                if (changedDisplay || now - lastRefresh >= WorldRefresh)
                 {
                     lastRefresh = now;
                     var changes = world.Refresh();
@@ -283,7 +285,20 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 }
                 else
                 {
-                    var sheet = sprites.Get(current.Clip, SpriteLibrary.BucketFor(current.Scale), now);
+                    var bucket = SpriteLibrary.BucketFor(current.Scale);
+                    if (current.Clip is "takeoff" or "fly" or "land")
+                    {
+                        sprites.PrepareFlight(bucket, now);
+                        if (sprites.IsPending(current.Clip, bucket))
+                        {
+                            // Оставляем последний видимый кадр. Сообщения по-прежнему будят цикл.
+                            sprites.ReleaseUnused(now, UnusedClip);
+                            MessageLoop.Wait(MovingFrame);
+                            continue;
+                        }
+                    }
+
+                    var sheet = sprites.Get(current.Clip, bucket, now);
                     int index;
                     if (current.Clip == "walk")
                     {

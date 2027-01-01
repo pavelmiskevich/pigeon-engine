@@ -81,6 +81,15 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>Мышь над непрозрачной частью окна, а при нажатой левой кнопке — где угодно.</summary>
     public event EventHandler<PointerEventArgs>? Pointer;
 
+    private bool _displayChanged;
+
+    public bool TakeDisplayChange()
+    {
+        var changed = _displayChanged;
+        _displayChanged = false;
+        return changed;
+    }
+
     public IntPtr Handle { get; }
 
     public int Width { get; private set; }
@@ -192,6 +201,13 @@ public sealed class OverlayWindow : IDisposable
     {
         switch (message)
         {
+            case 0x007E or 0x02E0 or 0x001A: // WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE
+                if (Windows.TryGetValue(window, out var changed))
+                {
+                    changed._displayChanged = true;
+                }
+
+                return DefWindowProcW(window, message, wParam, lParam);
             case WmMouseActivate:
                 return MaNoActivate;
             case WmLButtonDown when Windows.TryGetValue(window, out var overlay):

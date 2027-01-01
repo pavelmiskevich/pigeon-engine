@@ -368,6 +368,13 @@ public sealed class PigeonSimulation
     public void Submit(InputEvent inputEvent)
     {
         ArgumentNullException.ThrowIfNull(inputEvent);
+        // Новые входы и их обработчики объявляются вместе в сборке симуляции.
+        if (inputEvent.GetType().Assembly != typeof(InputEvent).Assembly ||
+            (inputEvent is FootingLost lost && !Enum.IsDefined(lost.Reason)))
+        {
+            throw new ArgumentException("Неизвестный вход симуляции или причина потери опоры.", nameof(inputEvent));
+        }
+
         var next = new JournalEntry(Tick + 1, inputEvent);
         if (_scheduledThrough <= next.Tick)
         {
