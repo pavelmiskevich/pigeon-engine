@@ -184,7 +184,13 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                                 null,
                                 new MenuItem(MenuQuit, "Выход"),
                             ];
-                            switch (PopupMenu.Show(pigeon.Handle, input.X, input.Y, items))
+                            int? choice;
+                            using (keeper.Suspend())
+                            {
+                                choice = PopupMenu.Show(pigeon.Handle, input.X, input.Y, items);
+                            }
+
+                            switch (choice)
                             {
                                 case MenuQuietHour:
                                     if (quiet.QuietFor(QuietHour, clock.Elapsed))

@@ -261,6 +261,24 @@ public sealed class PointerEventArgs(PointerAction action, int x, int y) : Event
     public int Y { get; } = y;
 }
 
+internal static class TopmostPolicy
+{
+    public const string PopupMenuClass = "#32768";
+
+    private const int ObjIdWindow = 0;
+
+    public static bool ShouldIgnoreEvent(
+        bool suspended, int objectId, IntPtr window, IReadOnlyList<IntPtr> ownWindows, uint eventThread, uint ownerThread) =>
+        suspended
+        || objectId != ObjIdWindow
+        || window == IntPtr.Zero
+        || (ownerThread != 0 && eventThread == ownerThread)
+        || ownWindows.Contains(window);
+
+    public static bool ShouldIgnoreWindow(IntPtr window, IntPtr rootWindow, string? className) =>
+        rootWindow != window || string.Equals(className, PopupMenuClass, StringComparison.Ordinal);
+}
+
 /// <summary>
 /// Держит окна голубя над другими окнами «поверх всех» (находка пробы #44): Windows ставит выше
 /// то topmost-окно, что показано последним, и всплывающее уведомление накрывало голубя. Когда
@@ -276,7 +294,6 @@ public sealed class TopmostKeeper : IDisposable
 {
     private const uint EventSystemForegroundId = 0x0003;
     private const uint EventObjectShow = 0x8002;
-    private const int ObjIdWindow = 0;
     private const uint GaRoot = 2;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
@@ -288,18 +305,34 @@ public sealed class TopmostKeeper : IDisposable
     private readonly WinEventProc _callback;
     private readonly IntPtr _showHook;
     private readonly IntPtr _foregroundHook;
+    private readonly uint _ownerThread;
+    private int _suspendDepth;
 
     /// <param name="bottomToTop">Наши окна снизу вверх: тень, затем голубь.</param>
     public TopmostKeeper(params IntPtr[] bottomToTop)
     {
         _windows = bottomToTop;
+        _ownerThread = GetCurrentThreadId();
         _callback = OnEvent;
-        _showHook = SetWinEventHook(EventObjectShow, EventObjectShow, IntPtr.Zero, _callback, 0, 0, WinEventOutOfContext);
-        _foregroundHook = SetWinEventHook(EventSystemForegroundId, EventSystemForegroundId, IntPtr.Zero, _callback, 0, 0, WinEventOutOfContext);
+        const uint flags = WinEventOutOfContext | WinEventSkipOwnProcess;
+        _showHook = SetWinEventHook(EventObjectShow, EventObjectShow, IntPtr.Zero, _callback, 0, 0, flags);
+        _foregroundHook = SetWinEventHook(EventSystemForegroundId, EventSystemForegroundId, IntPtr.Zero, _callback, 0, 0, flags);
     }
 
     /// <summary>Сколько раз окна поднимались — для замера.</summary>
     public int Raises { get; private set; }
+
+    public bool IsSuspended => _suspendDepth > 0;
+
+    /// <summary>
+    /// Приостанавливает подъём окон на время модального меню (#114), чтобы оверлей не перекрывал
+    /// собственное контекстное меню даже при появлении чужих topmost-окон.
+    /// </summary>
+    public IDisposable Suspend()
+    {
+        _suspendDepth++;
+        return new SuspendScope(this);
+    }
 
     public void Raise()
     {
@@ -313,13 +346,21 @@ public sealed class TopmostKeeper : IDisposable
 
     public void Dispose()
     {
-        UnhookWinEvent(_showHook);
-        UnhookWinEvent(_foregroundHook);
+        if (_showHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_showHook);
+        }
+
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_foregroundHook);
+        }
     }
 
     private void OnEvent(IntPtr hook, uint eventType, IntPtr window, int objectId, int childId, uint thread, uint time)
     {
-        if (objectId != ObjIdWindow || window == IntPtr.Zero || _windows.Contains(window) || GetAncestor(window, GaRoot) != window)
+        if (TopmostPolicy.ShouldIgnoreEvent(IsSuspended, objectId, window, _windows, thread, _ownerThread)
+            || TopmostPolicy.ShouldIgnoreWindow(window, GetAncestor(window, GaRoot), ReadClassName(window)))
         {
             return;
         }
@@ -327,6 +368,29 @@ public sealed class TopmostKeeper : IDisposable
         if ((GetWindowLongPtrW(window, GwlExStyle).ToInt64() & WsExTopmost) != 0 || eventType == EventSystemForegroundId)
         {
             Raise();
+        }
+    }
+
+    private static string? ReadClassName(IntPtr window)
+    {
+        var buffer = new char[64];
+        var length = GetClassName(window, buffer, buffer.Length);
+        return length > 0 ? new string(buffer, 0, length) : null;
+    }
+
+    private sealed class SuspendScope(TopmostKeeper keeper) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            keeper._suspendDepth--;
         }
     }
 }
