@@ -87,7 +87,9 @@ public sealed record SimulationSnapshot(
             []);
     }
 
-    public void Validate()
+    public void Validate() => ValidateAndRestore();
+
+    internal (PigeonState Pigeon, RandomStreams Streams, IntentCooldowns Cooldowns, IReadOnlyList<Affordance> Affordances) ValidateAndRestore()
     {
         if (FormatVersion != CurrentFormatVersion)
         {
@@ -103,15 +105,44 @@ public sealed record SimulationSnapshot(
         Options.Validate();
         ArgumentOutOfRangeException.ThrowIfNegative(Tick);
         ArgumentOutOfRangeException.ThrowIfNegative(JournalLength);
+        ArgumentOutOfRangeException.ThrowIfLessThan(Accumulated, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Accumulated, Options.Step);
+        ArgumentOutOfRangeException.ThrowIfNegative(Pigeon.IntentStartedTick);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(Pigeon.IntentStartedTick, Tick);
 
-        if (Pending.Any(e => e.Tick <= Tick))
+        var pigeon = PigeonState.FromSnapshot(Pigeon);
+        var streams = Common.Randomness.RandomStreams.Restore(Seed, RandomStreams);
+        var cooldowns = IntentCooldowns.Restore(Cooldowns);
+        var observed = new AffordancesObserved(Affordances);
+
+        long previousTick = Tick;
+        var hasPrevious = false;
+        foreach (var entry in Pending)
         {
-            throw new ArgumentException("Неприменённый вход в снимке относится к уже выполненному тику.");
+            if (entry.Event is null)
+            {
+                throw new ArgumentException("Неприменённый вход в снимке не содержит события.");
+            }
+
+            if (entry.Tick <= Tick)
+            {
+                throw new ArgumentException("Неприменённый вход в снимке относится к уже выполненному тику.");
+            }
+
+            if (hasPrevious && entry.Tick < previousTick)
+            {
+                throw new ArgumentException($"Неприменённые входы в снимке не упорядочены по тикам: запись для тика {entry.Tick}.");
+            }
+
+            previousTick = entry.Tick;
+            hasPrevious = true;
         }
 
         if (PendingAdvice is not null && (PendingAdviceTick <= 0 || PendingAdviceTick > Tick))
         {
             throw new ArgumentException("Тик ожидающего совета в снимке вне диапазона выполненных тиков.");
         }
+
+        return (pigeon, streams, cooldowns, observed.Affordances);
     }
 }

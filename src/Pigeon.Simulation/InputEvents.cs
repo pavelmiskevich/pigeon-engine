@@ -62,12 +62,17 @@ public sealed record AffordancesObserved : InputEvent
     {
         ArgumentNullException.ThrowIfNull(affordances);
 
-        var sorted = affordances.OrderBy(a => a.Id.Value).ToArray();
+        var sorted = affordances.ToArray();
         for (var i = 0; i < sorted.Length; i++)
         {
             ArgumentNullException.ThrowIfNull(sorted[i], nameof(affordances));
             sorted[i].Validate();
-            if (i > 0 && sorted[i].Id == sorted[i - 1].Id)
+        }
+
+        Array.Sort(sorted, static (a, b) => a.Id.Value.CompareTo(b.Id.Value));
+        for (var i = 1; i < sorted.Length; i++)
+        {
+            if (sorted[i].Id == sorted[i - 1].Id)
             {
                 throw new ArgumentException($"Affordance {sorted[i].Id} встречается дважды.", nameof(affordances));
             }

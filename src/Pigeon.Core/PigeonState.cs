@@ -65,6 +65,7 @@ public sealed class PigeonState
         }
 
         snapshot.Needs.Validate();
+        ArgumentOutOfRangeException.ThrowIfNegative(snapshot.IntentStartedTick, nameof(snapshot));
         ArgumentOutOfRangeException.ThrowIfLessThan(snapshot.IntentEndsTick, snapshot.IntentStartedTick, nameof(snapshot));
         ArgumentOutOfRangeException.ThrowIfNegative(snapshot.AbsenceSeconds, nameof(snapshot));
         if (snapshot.IntentPlace is { Value: null })

@@ -80,6 +80,7 @@ public sealed class PigeonSimulation
     private readonly UtilityBrain _brain;
     private readonly IntentCooldowns _cooldowns;
     private readonly Queue<JournalEntry> _pending = new();
+    private long _scheduledThrough;
     private readonly List<JournalEntry> _journal = [];
     private long _journalOffset;
     private readonly double _stepSeconds;
@@ -219,15 +220,15 @@ public sealed class PigeonSimulation
     public static PigeonSimulation Restore(SimulationSnapshot snapshot, BehaviorConfig? behavior = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        snapshot.Validate();
+        var state = snapshot.ValidateAndRestore();
 
         var simulation = new PigeonSimulation(
             snapshot.Options,
             new FixedStepScheduler(snapshot.Options, snapshot.Accumulated),
-            RandomStreams.Restore(snapshot.Seed, snapshot.RandomStreams),
-            PigeonState.FromSnapshot(snapshot.Pigeon),
-            IntentCooldowns.Restore(snapshot.Cooldowns),
-            new AffordancesObserved(snapshot.Affordances).Affordances,
+            state.Streams,
+            state.Pigeon,
+            state.Cooldowns,
+            state.Affordances,
             behavior,
             snapshot.Tick,
             snapshot.JournalLength)
@@ -239,7 +240,7 @@ public sealed class PigeonSimulation
 
         foreach (var entry in snapshot.Pending)
         {
-            simulation._pending.Enqueue(entry);
+            simulation.Schedule(entry);
         }
 
         return simulation;
@@ -307,13 +308,18 @@ public sealed class PigeonSimulation
         long previousTick = 0;
         foreach (var entry in journal)
         {
+            if (entry.Event is null)
+            {
+                throw new ArgumentException($"Запись журнала для тика {entry.Tick} не содержит события.", nameof(journal));
+            }
+
             if (entry.Tick < previousTick || entry.Tick < 1)
             {
                 throw new ArgumentException($"Журнал не упорядочен по тикам: запись для тика {entry.Tick}.", nameof(journal));
             }
 
             previousTick = entry.Tick;
-            simulation._pending.Enqueue(entry);
+            simulation.Schedule(entry);
         }
 
         simulation.RunTicks(ticks);
@@ -337,16 +343,23 @@ public sealed class PigeonSimulation
         ArgumentOutOfRangeException.ThrowIfLessThan(untilTick, snapshot.Tick);
 
         var simulation = Restore(snapshot with { Pending = [] }, behavior);
-        var previousTick = snapshot.Tick + 1;
+        var previousTick = snapshot.Tick;
+        var hasPrevious = false;
         foreach (var entry in tail)
         {
-            if (entry.Tick < previousTick)
+            if (entry.Event is null)
+            {
+                throw new ArgumentException($"Запись хвоста журнала для тика {entry.Tick} не содержит события.", nameof(tail));
+            }
+
+            if (entry.Tick <= snapshot.Tick || (hasPrevious && entry.Tick < previousTick))
             {
                 throw new ArgumentException($"Хвост журнала не продолжает снимок тика {snapshot.Tick}: запись для тика {entry.Tick}.", nameof(tail));
             }
 
             previousTick = entry.Tick;
-            simulation._pending.Enqueue(entry);
+            hasPrevious = true;
+            simulation.Schedule(entry);
         }
 
         simulation.RunTicks(untilTick - snapshot.Tick);
@@ -363,7 +376,33 @@ public sealed class PigeonSimulation
     public void Submit(InputEvent inputEvent)
     {
         ArgumentNullException.ThrowIfNull(inputEvent);
-        _pending.Enqueue(new JournalEntry(Tick + 1, inputEvent));
+        var next = new JournalEntry(Tick + 1, inputEvent);
+        if (_scheduledThrough <= next.Tick)
+        {
+            _pending.Enqueue(next);
+            return;
+        }
+
+        // Только снимок или частичное воспроизведение могут оставить входы на более поздние тики.
+        // За один обход ставим новый вход после всех уже ожидающих на ближайшем тике.
+        var inserted = false;
+        for (var remaining = _pending.Count; remaining > 0; remaining--)
+        {
+            var entry = _pending.Dequeue();
+            if (!inserted && entry.Tick > next.Tick)
+            {
+                _pending.Enqueue(next);
+                inserted = true;
+            }
+
+            _pending.Enqueue(entry);
+        }
+    }
+
+    private void Schedule(JournalEntry entry)
+    {
+        _pending.Enqueue(entry);
+        _scheduledThrough = entry.Tick;
     }
 
     /// <summary>Продвигает симуляцию на прошедшее реальное время.</summary>
