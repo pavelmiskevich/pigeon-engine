@@ -72,7 +72,8 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var seed = session.Identity.Seed;
         var simulation = session.Simulation;
         simulation.AttachWorld(world);
-        var driver = new SimulationDriver(clock, simulation);
+        var simulationClock = new SimulationClock(clock);
+        var driver = new SimulationDriver(simulationClock, simulation);
         var settings = LocomotionSettings.Default;
         var locomotion = new DesktopLocomotion(world, new Pcg32(seed, 0x10C0), settings);
 
@@ -81,7 +82,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         using var pigeon = new OverlayWindow("PigeonOverlay", clickThrough: false, handCursor: true);
         using var keeper = new TopmostKeeper(shadow.Handle, pigeon.Handle);
         using var tray = measurement is null ? new TrayIcon(pigeon, $"Голубь · {world.Level}", PigeonRenderer.Icon(sprites.Get("idle", 1, clock.Elapsed))) : null;
-        using var controls = new DesktopControls(session, log);
+        using var controls = new DesktopControls(session, log, simulationClock);
         var pointer = new Queue<PointerEventArgs>();
         pigeon.Pointer += (_, e) => pointer.Enqueue(e);
         using var renderer = new PigeonRenderer(pigeon, shadow);
