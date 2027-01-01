@@ -1,9 +1,26 @@
+using Pigeon.Core;
 using Pigeon.Desktop.Windows.Overlay;
 
 namespace Pigeon.Desktop.Tests;
 
 public sealed class DialogTests
 {
+    [Fact]
+    public void NormalizeName_TrimsBeforeCheckingLength()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var max = new string('а', PetIdentity.MaxNameLength);
+        Assert.Equal(max, DesktopControls.NormalizeName($"  {max}  "));
+        Assert.Equal("Сизый", DesktopControls.NormalizeName("  Сизый  "));
+        Assert.Null(DesktopControls.NormalizeName("   "));
+        Assert.Null(DesktopControls.NormalizeName(null));
+        Assert.Null(DesktopControls.NormalizeName(new string('а', PetIdentity.MaxNameLength + 1)));
+    }
+
     [Fact]
     public void ReopeningTheDialog_ReleasesItsWindowAndControls()
     {

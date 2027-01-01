@@ -13,8 +13,10 @@ internal static class PopupMenuFocus
         bool activatedOwner,
         IntPtr previous,
         IntPtr owner,
-        IntPtr currentForeground) =>
-        activatedOwner
+        IntPtr currentForeground,
+        bool keepForegroundForOwnWindow = false) =>
+        !keepForegroundForOwnWindow
+        && activatedOwner
         && owner != IntPtr.Zero
         && previous != IntPtr.Zero
         && previous != owner
@@ -41,7 +43,7 @@ public static class PopupMenu
     private const uint WmNull = 0x0000;
 
     /// <summary>Показывает меню в точке экрана и ждёт выбора; <c>null</c> — меню закрыто без выбора.</summary>
-    public static int? Show(IntPtr owner, int x, int y, IReadOnlyList<MenuItem?> items)
+    public static int? Show(IntPtr owner, int x, int y, IReadOnlyList<MenuItem?> items, Func<int, bool>? keepForeground = null)
     {
         ArgumentNullException.ThrowIfNull(items);
         foreach (var item in items)
@@ -60,6 +62,7 @@ public static class PopupMenu
 
         var previous = GetForegroundWindow();
         var activated = false;
+        var keepOwnForeground = false;
         try
         {
             foreach (var item in items)
@@ -79,12 +82,13 @@ public static class PopupMenu
 
             // Иначе повторное меню закрывается сразу (известная особенность TrackPopupMenu).
             PostMessageW(owner, WmNull, IntPtr.Zero, IntPtr.Zero);
+            keepOwnForeground = chosen > 0 && keepForeground?.Invoke(chosen) == true;
             return chosen > 0 ? chosen : null;
         }
         finally
         {
             DestroyMenu(menu);
-            if (PopupMenuFocus.ShouldRestore(activated, previous, owner, GetForegroundWindow()))
+            if (PopupMenuFocus.ShouldRestore(activated, previous, owner, GetForegroundWindow(), keepOwnForeground))
             {
                 SetForegroundWindow(previous);
             }

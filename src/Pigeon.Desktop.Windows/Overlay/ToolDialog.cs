@@ -12,8 +12,19 @@ public sealed class ToolDialog : IDisposable
 {
     private const uint Command = 0x111;
     private const uint Close = 0x10;
+    private const uint WmInitDialog = 0x110;
+    private const uint DialogStyle = 0x80C808C0u; // POPUP, CAPTION, SYSMENU, DS_CENTER, DS_SETFONT, DS_MODALFRAME
     private const uint ChildVisible = 0x50000000;
     private const uint TabStop = 0x10000;
+    private const uint StaticNoPrefix = 0x80;
+    private const uint EditStyle = 0x800080;
+    private const uint AutoCheckBox = 3;
+    private const uint DefaultPushButton = 1;
+    private const ushort ClassButton = 0x80;
+    private const ushort ClassEdit = 0x81;
+    private const ushort ClassStatic = 0x82;
+    private const int SwShow = 5;
+    private const int SwRestore = 9;
     private static readonly List<ToolDialog> OpenDialogs = [];
     private readonly DialogProc _procedure;
     private nint _handle;
@@ -26,7 +37,7 @@ public sealed class ToolDialog : IDisposable
         using var writer = new BinaryWriter(stream, Encoding.Unicode);
         void Text(string value) => writer.Write(Encoding.Unicode.GetBytes(value + '\0'));
 
-        writer.Write(0x80C808C0u); // POPUP, CAPTION, SYSMENU, DS_CENTER, DS_SETFONT, DS_MODALFRAME
+        writer.Write(DialogStyle);
         writer.Write(0);
         writer.Write(checked((ushort)controls.Length));
         writer.Write(0); // x, y
@@ -67,23 +78,35 @@ public sealed class ToolDialog : IDisposable
         OpenDialogs.Add(this);
     }
 
-    public void Show() => ShowWindow(_handle, 5);
+    public void Show()
+    {
+        ShowWindow(_handle, SwShow);
+        SetForegroundWindow(_handle);
+    }
 
     public sealed record Control(short Id, short X, short Y, short Width, short Height, string Text, ushort Class, uint Style);
 
     public static Control Label(short id, short x, short y, short width, short height, string text) =>
-        new(id, x, y, width, height, text, 0x82, 0x80); // SS_NOPREFIX
+        new(id, x, y, width, height, text, ClassStatic, StaticNoPrefix);
 
     public static Control Edit(short id, short x, short y, short width, string text) =>
-        new(id, x, y, width, 15, text, 0x81, TabStop | 0x800080);
+        new(id, x, y, width, 15, text, ClassEdit, TabStop | EditStyle);
 
     public static Control Check(short id, short x, short y, short width, string text) =>
-        new(id, x, y, width, 13, text, 0x80, TabStop | 3);
+        new(id, x, y, width, 13, text, ClassButton, TabStop | AutoCheckBox);
 
     public static Control Button(short id, short x, short y, short width, string text) =>
-        new(id, x, y, width, 16, text, 0x80, TabStop | (id == 1 ? 1u : 0u));
+        new(id, x, y, width, 16, text, ClassButton, TabStop | (id == 1 ? DefaultPushButton : 0u));
 
-    public void Activate() => SetForegroundWindow(_handle);
+    public void Activate()
+    {
+        if (IsIconic(_handle))
+        {
+            ShowWindow(_handle, SwRestore);
+        }
+
+        SetForegroundWindow(_handle);
+    }
 
     public void SetText(int id, string text) => SetDlgItemTextW(_handle, id, text);
 
@@ -136,7 +159,7 @@ public sealed class ToolDialog : IDisposable
             return 1;
         }
 
-        return message == 0x110 ? 1 : 0; // WM_INITDIALOG
+        return message == WmInitDialog ? 1 : 0;
     }
 
     private delegate nint DialogProc(nint window, uint message, nint wParam, nint lParam);
