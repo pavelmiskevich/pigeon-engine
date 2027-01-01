@@ -47,6 +47,7 @@ internal sealed class OverlayWindow : Window
     private readonly PigeonModel _model;
     private readonly PigeonView _view;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private bool _closed;
     private readonly DispatcherTimer _idleTimer;
     private readonly DispatcherTimer _clickThroughTimer;
     private TimeSpan _last;
@@ -96,8 +97,23 @@ internal sealed class OverlayWindow : Window
         RequestAnimationFrame(OnAnimationFrame);
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _closed = true;
+        _animating = false;
+        _idleTimer.Stop();
+        _clickThroughTimer.Stop();
+        _handle = IntPtr.Zero;
+        base.OnClosed(e);
+    }
+
     private void OnAnimationFrame(TimeSpan _)
     {
+        if (_closed)
+        {
+            return;
+        }
+
         // Кадр вызывается с частотой экрана (120–144 Гц на ноутбуках); сценарий — 60 Гц.
         if (_model.Mode == PigeonMode.Moving && _clock.Elapsed >= _nextFrame - FramePacer.Tolerance)
         {
@@ -106,7 +122,7 @@ internal sealed class OverlayWindow : Window
         }
 
         // В покое цикл кадров останавливается, работает таймер на 10 кадров в секунду.
-        _animating = _model.Mode == PigeonMode.Moving && !_measure.Finished;
+        _animating = !_closed && _model.Mode == PigeonMode.Moving && !_measure.Finished;
         if (_animating)
         {
             RequestAnimationFrame(OnAnimationFrame);
@@ -115,6 +131,11 @@ internal sealed class OverlayWindow : Window
 
     private void Tick()
     {
+        if (_closed)
+        {
+            return;
+        }
+
         var now = _clock.Elapsed;
         if (now - _lastScreens > TimeSpan.FromSeconds(2))
         {

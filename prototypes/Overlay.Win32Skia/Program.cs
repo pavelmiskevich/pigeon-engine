@@ -6,6 +6,7 @@
 //   Overlay.Win32Skia --measure f.json  автозамер ~33 с, результат в JSON
 //   Overlay.Win32Skia --sprite <dir>    рисовать кадрами атласа (assets/sprites/pigeon-black)
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -20,10 +21,19 @@ if (!OperatingSystem.IsWindows())
 string? Option(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
 var spriteDir = Option("--sprite");
 var measure = new MeasureSession(spriteDir is null ? "win32-skia" : "win32-skia-sprite", Option("--measure"));
-return new LayeredOverlay(measure, spriteDir).Run();
+try
+{
+    using var overlay = new LayeredOverlay(measure, spriteDir);
+    return args.Contains("--check-resize") ? overlay.CheckResize() : overlay.Run();
+}
+catch (Exception error) when (error is Win32Exception or IOException or InvalidDataException or InvalidOperationException)
+{
+    Console.Error.WriteLine(error.Message);
+    return 3;
+}
 
 [SupportedOSPlatform("windows")]
-internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
+internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir) : IDisposable
 {
     /// <summary>Логический пиксель рисунка атласа на экране при масштабе 100 %.</summary>
     private const double SpriteDisplayScale = 0.62;
@@ -44,6 +54,7 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
     private IntPtr _window;
     private IntPtr _memoryDc;
     private IntPtr _bitmap;
+    private IntPtr _previous;
     private IntPtr _bits;
     private SKSurface? _surface;
     private int _width;
@@ -80,6 +91,7 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
             {
                 if (message.Id == WmQuit)
                 {
+                    _window = IntPtr.Zero;
                     return 0;
                 }
 
@@ -147,10 +159,18 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
             Cursor = LoadCursorW(IntPtr.Zero, IdcArrow),
             ClassName = "PigeonOverlay",
         };
-        RegisterClassExW(ref windowClass);
+        if (RegisterClassExW(ref windowClass) == 0)
+        {
+            throw Failure(nameof(RegisterClassExW));
+        }
 
         const long exStyle = Win32.WsExLayered | Win32.WsExTopmost | Win32.WsExToolWindow | Win32.WsExNoActivate;
         _window = CreateWindowExW((uint)exStyle, "PigeonOverlay", "Pigeon", WsPopup, 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
+        if (_window == IntPtr.Zero)
+        {
+            throw Failure(nameof(CreateWindowExW));
+        }
+
         ShowWindow(_window, SwShowNoActivate);
     }
 
@@ -192,7 +212,10 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
         var extent = new Size { Width = size, Height = size };
         var source = new Win32.Point();
         var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
-        UpdateLayeredWindow(_window, IntPtr.Zero, ref destination, ref extent, _memoryDc, ref source, 0, ref blend, UlwAlpha);
+        if (!UpdateLayeredWindow(_window, IntPtr.Zero, ref destination, ref extent, _memoryDc, ref source, 0, ref blend, UlwAlpha))
+        {
+            throw Failure(nameof(UpdateLayeredWindow));
+        }
     }
 
     /// <summary>
@@ -208,10 +231,16 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
             return;
         }
 
-        _atlas = SpriteAtlas.Parse(File.ReadAllText(Path.Combine(spriteDir!, $"atlas@{bucket}x.json")));
+        var atlas = SpriteAtlas.Parse(File.ReadAllText(Path.Combine(spriteDir!, $"atlas@{bucket}x.json")));
+        var path = Path.Combine(spriteDir!, atlas.Image);
+        using var encoded = SKImage.FromEncodedData(path)
+            ?? throw new InvalidDataException($"Не читается {path}. Соберите листы через Pigeon.SpriteBake.");
+        var image = encoded.ToRasterImage(ensurePixelData: true)
+            ?? throw new InvalidDataException($"Не удалось декодировать {path}. Соберите листы через Pigeon.SpriteBake.");
         _atlasImage?.Dispose();
-        _atlasImage = SKImage.FromEncodedData(Path.Combine(spriteDir!, _atlas.Image)).ToRasterImage(ensurePixelData: true);
-        _animator ??= new SpriteAnimator(_atlas);
+        _atlas = atlas;
+        _atlasImage = image;
+        _animator = new SpriteAnimator(atlas);
     }
 
     private void RenderSprite(PigeonModel model, double dt)
@@ -260,20 +289,113 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
         var extent = new Size { Width = width, Height = height };
         var source = new Win32.Point();
         var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
-        UpdateLayeredWindow(_window, IntPtr.Zero, ref destination, ref extent, _memoryDc, ref source, 0, ref blend, UlwAlpha);
+        if (!UpdateLayeredWindow(_window, IntPtr.Zero, ref destination, ref extent, _memoryDc, ref source, 0, ref blend, UlwAlpha))
+        {
+            throw Failure(nameof(UpdateLayeredWindow));
+        }
     }
+
+    private static Win32Exception Failure(string operation)
+    {
+        var error = Marshal.GetLastPInvokeError();
+        return new Win32Exception(error, $"Сбой {operation}, код Windows {error}.");
+    }
+
+    private void ReleaseBitmap()
+    {
+        _surface?.Dispose();
+        _surface = null;
+        if (_previous != IntPtr.Zero)
+        {
+            var replaced = SelectObject(_memoryDc, _previous);
+            if (replaced == IntPtr.Zero || replaced == -1)
+            {
+                throw Failure(nameof(SelectObject));
+            }
+
+            _previous = IntPtr.Zero;
+        }
+
+        if (_bitmap != IntPtr.Zero && !DeleteObject(_bitmap))
+        {
+            throw Failure(nameof(DeleteObject));
+        }
+
+        _bitmap = IntPtr.Zero;
+        _bits = IntPtr.Zero;
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            ReleaseBitmap();
+        }
+        finally
+        {
+            if (_memoryDc != IntPtr.Zero)
+            {
+                DeleteDC(_memoryDc);
+                _memoryDc = IntPtr.Zero;
+            }
+
+            _atlasImage?.Dispose();
+            _atlasImage = null;
+            if (_window != IntPtr.Zero)
+            {
+                DestroyWindow(_window);
+                _window = IntPtr.Zero;
+            }
+        }
+    }
+
+    /// <summary>Проверка без видимого окна и без второго монитора.</summary>
+    public int CheckResize()
+    {
+        using var process = Process.GetCurrentProcess();
+        Resize(64, 64);
+        var before = GetGuiResources(process.Handle, 0);
+        for (var i = 0; i < 1000; i++)
+        {
+            var size = i % 2 == 0 ? 96 : 64;
+            Resize(size, size);
+        }
+
+        var after = GetGuiResources(process.Handle, 0);
+        Console.WriteLine($"GDI до и после 1000 смен размера — {before} и {after}.");
+        if (spriteDir is not null)
+        {
+            foreach (var scale in new[] { 1.0, 1.5, 2.0, 4.0, 1.0 })
+            {
+                var previous = _animator;
+                var bucket = _atlas?.Scale;
+                LoadAtlas(scale);
+                if (bucket != _atlas!.Scale && ReferenceEquals(previous, _animator))
+                {
+                    throw new InvalidOperationException("Аниматор остался на старом атласе.");
+                }
+            }
+        }
+
+        return before > 0 && after == before ? 0 : 3;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetGuiResources(IntPtr process, uint flags);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr dc);
 
     private void Resize(int width, int height)
     {
-        _surface?.Dispose();
-        if (_bitmap != IntPtr.Zero)
-        {
-            DeleteObject(_bitmap);
-        }
-
+        ReleaseBitmap();
         if (_memoryDc == IntPtr.Zero)
         {
             _memoryDc = CreateCompatibleDC(IntPtr.Zero);
+            if (_memoryDc == IntPtr.Zero)
+            {
+                throw Failure(nameof(CreateCompatibleDC));
+            }
         }
 
         var header = new BitmapInfoHeader
@@ -285,8 +407,20 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
             BitCount = 32,
         };
         _bitmap = CreateDIBSection(_memoryDc, ref header, 0, out _bits, IntPtr.Zero, 0);
-        SelectObject(_memoryDc, _bitmap);
-        _surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), _bits, width * 4);
+        if (_bitmap == IntPtr.Zero || _bits == IntPtr.Zero)
+        {
+            throw Failure(nameof(CreateDIBSection));
+        }
+
+        _previous = SelectObject(_memoryDc, _bitmap);
+        if (_previous == IntPtr.Zero || _previous == -1)
+        {
+            _previous = IntPtr.Zero;
+            throw Failure(nameof(SelectObject));
+        }
+
+        _surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), _bits, width * 4)
+            ?? throw new InvalidOperationException("Не удалось создать поверхность Skia.");
         _width = width;
         _height = height;
     }
@@ -352,10 +486,10 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
         public uint ClrImportant;
     }
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     private static extern ushort RegisterClassExW(ref WindowClass windowClass);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     private static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName, uint style,
         int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
 
@@ -384,7 +518,7 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
     [DllImport("user32.dll")]
     private static extern IntPtr DispatchMessageW(ref Message message);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screenDc, ref Win32.Point destination, ref Size size,
         IntPtr sourceDc, ref Win32.Point source, uint colorKey, ref BlendFunction blend, uint flags);
@@ -395,16 +529,16 @@ internal sealed class LayeredOverlay(MeasureSession measure, string? spriteDir)
     [DllImport("user32.dll")]
     private static extern IntPtr LoadCursorW(IntPtr instance, IntPtr name);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr CreateCompatibleDC(IntPtr dc);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfoHeader header, uint usage, out IntPtr bits, IntPtr section, uint offset);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr SelectObject(IntPtr dc, IntPtr gdiObject);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteObject(IntPtr gdiObject);
 }
