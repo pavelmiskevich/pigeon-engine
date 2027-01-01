@@ -9,6 +9,19 @@ public sealed class QuietModeTests
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
 
     [Fact]
+    public void HideUntilShown_DoesNotCancelFullscreen()
+    {
+        var quiet = new QuietMode();
+        Assert.True(quiet.Hide(TimeSpan.Zero));
+        var now = TimeSpan.FromDays(30);
+        Assert.False(quiet.Update(now, fullscreen: true));
+        Assert.Equal(QuietReason.Manual, quiet.Reason);
+        Assert.False(quiet.QuietFor(TimeSpan.Zero, now));
+        Assert.Equal(QuietReason.Fullscreen, quiet.Reason);
+        Assert.True(quiet.Update(now, fullscreen: false));
+    }
+
+    [Fact]
     public void ManualQuiet_EndsOnTime()
     {
         var quiet = new QuietMode();

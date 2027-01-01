@@ -56,6 +56,8 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
     private const int MenuQuietHour = 1;
     private const int MenuQuit = 2;
     private const int MenuQuietMorning = 3;
+    private const int MenuSettings = 4;
+    private const int MenuVisibility = 5;
 
     public int Run()
     {
@@ -78,6 +80,8 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         using var shadow = new OverlayWindow("PigeonShadow", clickThrough: true);
         using var pigeon = new OverlayWindow("PigeonOverlay", clickThrough: false, handCursor: true);
         using var keeper = new TopmostKeeper(shadow.Handle, pigeon.Handle);
+        using var tray = measurement is null ? new TrayIcon(pigeon, $"Голубь · {world.Level}", PigeonRenderer.Icon(sprites.Get("idle", 1, clock.Elapsed))) : null;
+        using var controls = new DesktopControls(session, log);
         var pointer = new Queue<PointerEventArgs>();
         pigeon.Pointer += (_, e) => pointer.Enqueue(e);
         using var renderer = new PigeonRenderer(pigeon, shadow);
@@ -123,6 +127,55 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
             locomotion.StopForQuiet(clock.Elapsed);
         }
 
+        void SetQuiet(TimeSpan duration)
+        {
+            if (quiet.QuietFor(duration, clock.Elapsed))
+            {
+                AnnounceQuiet();
+            }
+        }
+
+        bool Menu(int x, int y)
+        {
+            MenuItem?[] items =
+            [
+                new MenuItem(MenuVisibility, quiet.IsQuiet ? "Показать голубя" : "Спрятать голубя",
+                    tray is { Available: true } && quiet.Reason != QuietReason.Fullscreen),
+                new MenuItem(MenuQuietHour, "Тихо на час"),
+                new MenuItem(MenuQuietMorning, "Тихо до утра"),
+                null,
+                new MenuItem(MenuSettings, "Настройки…"),
+                new MenuItem(MenuQuit, "Выход"),
+            ];
+            switch (PopupMenu.Show(pigeon.Handle, x, y, items))
+            {
+                case MenuVisibility:
+                    if (quiet.IsQuiet)
+                    {
+                        SetQuiet(TimeSpan.Zero);
+                    }
+                    else if (quiet.Hide(clock.Elapsed))
+                    {
+                        AnnounceQuiet();
+                    }
+
+                    break;
+                case MenuQuietHour:
+                    SetQuiet(QuietHour);
+                    break;
+                case MenuQuietMorning:
+                    SetQuiet(QuietMode.UntilMorning(DateTime.Now));
+                    break;
+                case MenuSettings:
+                    controls.Show();
+                    break;
+                case MenuQuit:
+                    return false;
+            }
+
+            return true;
+        }
+
         var stage = new PigeonStage(settings.SizeOnScreen);
         var player = new ClipPlayer();
         var lastRefresh = clock.Elapsed;
@@ -142,6 +195,16 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         {
             try
             {
+                if (controls.Poll() is { } duration)
+                {
+                    SetQuiet(duration);
+                }
+
+                if (tray?.TakeRequest() == true && CursorPosition.Read() is { } at && !Menu(at.X, at.Y))
+                {
+                    return 0;
+                }
+
                 var now = clock.Elapsed;
                 if (now - lastRefresh >= WorldRefresh)
                 {
@@ -177,32 +240,9 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
 
                         if (input.Action == PointerAction.RightUp)
                         {
-                            MenuItem?[] items =
-                            [
-                                new MenuItem(MenuQuietHour, "Тихо на час"),
-                                new MenuItem(MenuQuietMorning, "Тихо до утра"),
-                                null,
-                                new MenuItem(MenuQuit, "Выход"),
-                            ];
-                            switch (PopupMenu.Show(pigeon.Handle, input.X, input.Y, items))
+                            if (!Menu(input.X, input.Y))
                             {
-                                case MenuQuietHour:
-                                    if (quiet.QuietFor(QuietHour, clock.Elapsed))
-                                    {
-                                        AnnounceQuiet();
-                                    }
-
-                                    break;
-                                case MenuQuietMorning:
-                                    if (quiet.QuietFor(QuietMode.UntilMorning(DateTime.Now), clock.Elapsed))
-                                    {
-                                        AnnounceQuiet();
-                                    }
-
-                                    break;
-                                case MenuQuit:
-                                    MessageLoop.Quit();
-                                    break;
+                                return 0;
                             }
 
                             // Меню модальное и тянется долго: время берём заново, иначе оставшаяся

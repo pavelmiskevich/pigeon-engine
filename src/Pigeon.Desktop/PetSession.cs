@@ -84,7 +84,13 @@ internal sealed class PetSession
         StartBackupCheck(now);
     }
 
-    public PetIdentity Identity { get; }
+    public PetIdentity Identity { get; private set; }
+
+    public void Rename(string name)
+    {
+        ObjectDisposedException.ThrowIf(_closed, this);
+        Identity = _store.RenamePet(Identity, name);
+    }
 
     public PigeonSimulation Simulation { get; }
 

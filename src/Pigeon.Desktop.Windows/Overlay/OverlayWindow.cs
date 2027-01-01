@@ -81,6 +81,8 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>Мышь над непрозрачной частью окна, а при нажатой левой кнопке — где угодно.</summary>
     public event EventHandler<PointerEventArgs>? Pointer;
 
+    internal event Action<uint>? TrayMessage;
+
     public IntPtr Handle { get; }
 
     public int Width { get; private set; }
@@ -192,6 +194,16 @@ public sealed class OverlayWindow : IDisposable
     {
         switch (message)
         {
+            case TrayIcon.Callback when Windows.TryGetValue(window, out var iconOwner):
+                if ((uint)lParam is WmRButtonUp or WmLButtonUp)
+                {
+                    iconOwner.TrayMessage?.Invoke(message);
+                }
+
+                return 0;
+            case >= 0xC000 when message == TrayIcon.TaskbarCreated && Windows.TryGetValue(window, out var owner):
+                owner.TrayMessage?.Invoke(message);
+                return 0;
             case WmMouseActivate:
                 return MaNoActivate;
             case WmLButtonDown when Windows.TryGetValue(window, out var overlay):
@@ -351,6 +363,11 @@ public static class MessageLoop
             if (message.Id == WmQuit)
             {
                 return false;
+            }
+
+            if (ToolDialog.Translate(ref message))
+            {
+                continue;
             }
 
             TranslateMessage(ref message);
