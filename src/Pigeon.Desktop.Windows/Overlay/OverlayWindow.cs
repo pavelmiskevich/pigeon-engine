@@ -46,7 +46,8 @@ public sealed class OverlayWindow : IDisposable
 
     /// <param name="className">Класс окна: по нему окно узнаётся в пробах и при отладке.</param>
     /// <param name="handCursor">Над окном курсор — рука: голубя можно погладить и взять.</param>
-    public OverlayWindow(string className, bool clickThrough, bool handCursor = false)
+    /// <param name="excludeFromCapture">Исключать окно из захвата экрана (C15, ТЗ §14; по умолчанию включено).</param>
+    public OverlayWindow(string className, bool clickThrough, bool handCursor = false, bool excludeFromCapture = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(className);
 
@@ -76,6 +77,7 @@ public sealed class OverlayWindow : IDisposable
 
         Windows[Handle] = this;
         _memoryDc = CreateCompatibleDC(IntPtr.Zero);
+        SetCaptureExclusion(excludeFromCapture);
     }
 
     /// <summary>Мышь над непрозрачной частью окна, а при нажатой левой кнопке — где угодно.</summary>
@@ -99,7 +101,34 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>Пиксели окна: BGRA, premultiplied alpha, строка — <c>Width × 4</c> байт.</summary>
     public IntPtr Bits { get; private set; }
 
+    /// <summary>Код ошибки Win32 при последнем вызове <see cref="Present"/>. Ноль означает успех или отсутствие буфера.</summary>
+    public int LastPresentError { get; private set; }
+
     public bool IsShown { get; private set; }
+
+    /// <summary>Применено ли исключение окна из захвата экрана (C15, ТЗ §14).</summary>
+    public bool IsExcludedFromCapture { get; private set; }
+
+    /// <summary>Код Win32 для последнего вызова <see cref="SetCaptureExclusion"/>. Ноль означает успех.</summary>
+    public int LastCaptureExclusionError { get; private set; }
+
+    /// <summary>Включает или выключает исключение окна из захвата экрана (C15, #77).</summary>
+    public bool SetCaptureExclusion(bool exclude)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var (excluded, error) = CaptureExclusionPolicy.Apply(Handle, exclude);
+        IsExcludedFromCapture = excluded;
+        LastCaptureExclusionError = error;
+        return error == 0;
+    }
+
+    /// <summary>Текущий режим захвата окна или null при ошибке <c>GetWindowDisplayAffinity</c>.</summary>
+    public uint? GetDisplayAffinity()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return CaptureExclusionPolicy.ReadAffinity(Handle);
+    }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
     public void EnsureSize(int width, int height)
@@ -139,25 +168,37 @@ public sealed class OverlayWindow : IDisposable
         Height = height;
     }
 
-    /// <summary>Выводит буфер так, что его левый верхний угол — в (<paramref name="x"/>, <paramref name="y"/>) физических пикселей экрана.</summary>
-    public void Present(int x, int y)
+    /// <summary>
+    /// Выводит буфер так, что его левый верхний угол — в (<paramref name="x"/>, <paramref name="y"/>) физических пикселей экрана.
+    /// Возвращает <c>false</c>, если буфер не создан или <c>UpdateLayeredWindow</c> отказал (#64); код ошибки — в <see cref="LastPresentError"/>.
+    /// </summary>
+    public bool Present(int x, int y)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (Bits == IntPtr.Zero)
         {
-            return;
+            LastPresentError = 0;
+            return false;
         }
 
         var destination = new Point { X = x, Y = y };
         var size = new Size { Width = Width, Height = Height };
         var source = new Point();
         var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = AcSrcAlpha };
-        UpdateLayeredWindow(Handle, IntPtr.Zero, ref destination, ref size, _memoryDc, ref source, 0, ref blend, UlwAlpha);
+        if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref destination, ref size, _memoryDc, ref source, 0, ref blend, UlwAlpha))
+        {
+            LastPresentError = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        LastPresentError = 0;
         if (!IsShown)
         {
             ShowWindow(Handle, SwShowNoActivate);
             IsShown = true;
         }
+
+        return true;
     }
 
     public void Hide()
@@ -277,6 +318,24 @@ public sealed class PointerEventArgs(PointerAction action, int x, int y) : Event
     public int Y { get; } = y;
 }
 
+internal static class TopmostPolicy
+{
+    public const string PopupMenuClass = "#32768";
+
+    private const int ObjIdWindow = 0;
+
+    public static bool ShouldIgnoreEvent(
+        bool suspended, int objectId, IntPtr window, IReadOnlyList<IntPtr> ownWindows, uint eventThread, uint ownerThread) =>
+        suspended
+        || objectId != ObjIdWindow
+        || window == IntPtr.Zero
+        || (ownerThread != 0 && eventThread == ownerThread)
+        || ownWindows.Contains(window);
+
+    public static bool ShouldIgnoreWindow(IntPtr window, IntPtr rootWindow, string? className) =>
+        rootWindow != window || string.Equals(className, PopupMenuClass, StringComparison.Ordinal);
+}
+
 /// <summary>
 /// Держит окна голубя над другими окнами «поверх всех» (находка пробы #44): Windows ставит выше
 /// то topmost-окно, что показано последним, и всплывающее уведомление накрывало голубя. Когда
@@ -292,7 +351,6 @@ public sealed class TopmostKeeper : IDisposable
 {
     private const uint EventSystemForegroundId = 0x0003;
     private const uint EventObjectShow = 0x8002;
-    private const int ObjIdWindow = 0;
     private const uint GaRoot = 2;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
@@ -304,18 +362,34 @@ public sealed class TopmostKeeper : IDisposable
     private readonly WinEventProc _callback;
     private readonly IntPtr _showHook;
     private readonly IntPtr _foregroundHook;
+    private readonly uint _ownerThread;
+    private int _suspendDepth;
 
     /// <param name="bottomToTop">Наши окна снизу вверх: тень, затем голубь.</param>
     public TopmostKeeper(params IntPtr[] bottomToTop)
     {
         _windows = bottomToTop;
+        _ownerThread = GetCurrentThreadId();
         _callback = OnEvent;
-        _showHook = SetWinEventHook(EventObjectShow, EventObjectShow, IntPtr.Zero, _callback, 0, 0, WinEventOutOfContext);
-        _foregroundHook = SetWinEventHook(EventSystemForegroundId, EventSystemForegroundId, IntPtr.Zero, _callback, 0, 0, WinEventOutOfContext);
+        const uint flags = WinEventOutOfContext | WinEventSkipOwnProcess;
+        _showHook = SetWinEventHook(EventObjectShow, EventObjectShow, IntPtr.Zero, _callback, 0, 0, flags);
+        _foregroundHook = SetWinEventHook(EventSystemForegroundId, EventSystemForegroundId, IntPtr.Zero, _callback, 0, 0, flags);
     }
 
     /// <summary>Сколько раз окна поднимались — для замера.</summary>
     public int Raises { get; private set; }
+
+    public bool IsSuspended => _suspendDepth > 0;
+
+    /// <summary>
+    /// Приостанавливает подъём окон на время модального меню (#114), чтобы оверлей не перекрывал
+    /// собственное контекстное меню даже при появлении чужих topmost-окон.
+    /// </summary>
+    public IDisposable Suspend()
+    {
+        _suspendDepth++;
+        return new SuspendScope(this);
+    }
 
     public void Raise()
     {
@@ -329,21 +403,73 @@ public sealed class TopmostKeeper : IDisposable
 
     public void Dispose()
     {
-        UnhookWinEvent(_showHook);
-        UnhookWinEvent(_foregroundHook);
+        if (_showHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_showHook);
+        }
+
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_foregroundHook);
+        }
     }
 
     private void OnEvent(IntPtr hook, uint eventType, IntPtr window, int objectId, int childId, uint thread, uint time)
     {
-        if (objectId != ObjIdWindow || window == IntPtr.Zero || _windows.Contains(window) || GetAncestor(window, GaRoot) != window)
+        if (TopmostPolicy.ShouldIgnoreEvent(IsSuspended, objectId, window, _windows, thread, _ownerThread)
+            || TopmostPolicy.ShouldIgnoreWindow(window, GetAncestor(window, GaRoot), ReadClassName(window)))
         {
             return;
         }
 
-        if ((GetWindowLongPtrW(window, GwlExStyle).ToInt64() & WsExTopmost) != 0 || eventType == EventSystemForegroundId)
+        if ((GetWindowLongPtr(window, GwlExStyle).ToInt64() & WsExTopmost) != 0 || eventType == EventSystemForegroundId)
         {
             Raise();
         }
+    }
+
+    private static string? ReadClassName(IntPtr window)
+    {
+        var buffer = new char[64];
+        var length = GetClassName(window, buffer, buffer.Length);
+        return length > 0 ? new string(buffer, 0, length) : null;
+    }
+
+    private sealed class SuspendScope(TopmostKeeper keeper) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            keeper._suspendDepth--;
+        }
+    }
+}
+
+internal static class DpiAwarenessCheck
+{
+    public static void EnsurePerMonitorV2(bool setSucceeded, bool alreadyPerMonitorV2, int win32Error, int currentAwareness)
+    {
+        if (setSucceeded || alreadyPerMonitorV2)
+        {
+            return;
+        }
+
+        var mode = currentAwareness switch
+        {
+            0 => "Unaware",
+            1 => "SystemAware",
+            2 => "PerMonitorAware",
+            _ => $"Unknown({currentAwareness})",
+        };
+        throw new InvalidOperationException(
+            $"Не удалось включить Per-Monitor DPI V2 (код Win32 {win32Error}, фактический режим процесса: {mode}).");
     }
 }
 
@@ -356,8 +482,23 @@ public static class MessageLoop
     private const uint QsAllInput = 0x04FF;
     private const uint MwmoInputAvailable = 0x0004;
 
-    /// <summary>Режим DPI процесса — Per-Monitor V2: координаты окон в физических пикселях каждого монитора.</summary>
-    public static void EnablePerMonitorDpi() => SetProcessDpiAwarenessContext(-4);
+    /// <summary>
+    /// Включает Per-Monitor DPI V2 до создания окон: координаты в физических пикселях каждого
+    /// монитора (#64). Если система отказала и процесс не в Per-Monitor V2 — явная ошибка запуска.
+    /// </summary>
+    public static void EnablePerMonitorDpi()
+    {
+        if (SetProcessDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2))
+        {
+            return;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+        var current = GetThreadDpiAwarenessContext();
+        var alreadyV2 = AreDpiAwarenessContextsEqual(current, DpiAwarenessContextPerMonitorAwareV2);
+        var awareness = GetAwarenessFromDpiAwarenessContext(current);
+        DpiAwarenessCheck.EnsurePerMonitorV2(setSucceeded: false, alreadyV2, error, awareness);
+    }
 
     /// <summary>Обрабатывает все сообщения в очереди; false — пришёл WM_QUIT.</summary>
     public static bool Pump()
