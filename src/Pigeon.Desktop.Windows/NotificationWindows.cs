@@ -25,7 +25,7 @@ public static class NotificationWindows
                 return true;
             }
 
-            var style = IntPtr.Size == 8 ? GetWindowLongPtrW(handle, GwlExStyle).ToInt64() : GetWindowLongW(handle, GwlExStyle);
+            var style = GetWindowLongPtr(handle, GwlExStyle).ToInt64();
             if ((style & WsExTopmost) == 0 ||
                 DwmGetWindowAttributeInt(handle, DwmwaCloaked, out var cloaked, sizeof(int)) != 0 || cloaked != 0 ||
                 DwmGetWindowAttribute(handle, DwmwaExtendedFrameBounds, out var r, Marshal.SizeOf<Rect>()) != 0)
@@ -41,7 +41,4 @@ public static class NotificationWindows
         }, 0);
         return windows;
     }
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern int GetWindowLongW(nint window, int index);
 }
