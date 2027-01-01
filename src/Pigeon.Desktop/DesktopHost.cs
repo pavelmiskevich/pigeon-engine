@@ -160,7 +160,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
             int? choice;
             using (keeper.Suspend())
             {
-                choice = PopupMenu.Show(pigeon.Handle, x, y, items);
+                choice = PopupMenu.Show(pigeon.Handle, x, y, items, id => id == MenuSettings);
             }
 
             switch (choice)

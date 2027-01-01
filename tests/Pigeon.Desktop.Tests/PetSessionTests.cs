@@ -50,6 +50,19 @@ public sealed class PetSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task RenamePet_ThrowsWhenStoredNameChangedConcurrently()
+    {
+        var session = await Open();
+        var original = session.Identity;
+        var databasePath = session.DatabasePath;
+        await session.CloseAsync(saveFinal: false);
+
+        var store = await SqlitePetStore.OpenAsync(databasePath, TestContext.Current.CancellationToken);
+        _ = store.RenamePet(original, "Другое");
+        Assert.Throws<InvalidOperationException>(() => store.RenamePet(original, "Конфликт"));
+    }
+
+    [Fact]
     public async Task FirstStart_BirthsAPet_AndTheNextStartFindsIt()
     {
         var first = await Open();

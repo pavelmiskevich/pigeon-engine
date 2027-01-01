@@ -29,19 +29,26 @@ internal static class Startup
 
     public static void Change(bool enabled)
     {
-        if (!Supported || enabled == Enabled)
+        if (!Supported)
         {
             return;
         }
 
-        using var key = Registry.CurrentUser.CreateSubKey(Run);
         if (enabled)
         {
+            if (Enabled)
+            {
+                return;
+            }
+
+            using var key = Registry.CurrentUser.CreateSubKey(Run);
             key.SetValue(Entry, Command!);
         }
         else
         {
-            key.DeleteValue(Entry, throwOnMissingValue: false);
+            // Удаляем запись даже если путь в реестре отличается от текущего.
+            using var key = Registry.CurrentUser.OpenSubKey(Run, writable: true);
+            key?.DeleteValue(Entry, throwOnMissingValue: false);
         }
     }
 }
@@ -157,11 +164,17 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
         return null;
     }
 
+    internal static string? NormalizeName(string? raw)
+    {
+        var trimmed = raw?.Trim();
+        return string.IsNullOrEmpty(trimmed) || trimmed.Length > PetIdentity.MaxNameLength ? null : trimmed;
+    }
+
     private void Save()
     {
         var dialog = _settings!;
-        var name = dialog.GetText(Name, PetIdentity.MaxNameLength);
-        if (string.IsNullOrWhiteSpace(name) || name.Length > PetIdentity.MaxNameLength)
+        var name = NormalizeName(dialog.GetText(Name, PetIdentity.MaxNameLength + 32));
+        if (name is null)
         {
             dialog.SetText(Error, $"Введите имя длиной от 1 до {PetIdentity.MaxNameLength} символов.");
             return;
@@ -169,7 +182,7 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
 
         try
         {
-            if (session.Identity.Name != name.Trim())
+            if (session.Identity.Name != name)
             {
                 session.Rename(name);
             }

@@ -44,6 +44,7 @@ public sealed class OverlayPopupTests
     public void PopupMenuFocus_RestoresPreviousWhenOwnerRemainsForeground()
     {
         Assert.True(PopupMenuFocus.ShouldRestore(true, External, Pigeon, Pigeon));
+        Assert.False(PopupMenuFocus.ShouldRestore(true, External, Pigeon, Pigeon, keepForegroundForOwnWindow: true));
     }
 
     [Fact]
