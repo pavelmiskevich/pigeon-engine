@@ -120,12 +120,16 @@ def measure(folder):
         else:
             bx, by = bird.winfo_rootx(), max(0, bird.winfo_rooty() - 36)
             label.configure(image=fly)
-        bird.geometry(f"+{bx}+{by}")
+        # Поднятие окна меняет его конфигурацию. Оно должно завершиться до установки координат.
         bird.lift()
+        root.update()
+        bird.geometry(f"{width}x{idle.height()}+{bx}+{by}")
+        root.update_idletasks()
         # Обработка очереди Tk может завершиться раньше, чем X-сервер подтвердит
         # перемещение окна. В задержку включаем доставку нового положения обратно.
         root.update()
         while (bird.winfo_rootx(), bird.winfo_rooty()) != (bx, by):
+            bird.geometry(f"{width}x{idle.height()}+{bx}+{by}")
             if time.perf_counter() > until:
                 raise TimeoutError(f"Окно осталось в {bird.winfo_rootx(), bird.winfo_rooty()}, ожидалось {bx, by}")
             root.update()
@@ -152,6 +156,7 @@ def measure(folder):
     for i in range(200):
         times.append(change(lambda: target.geometry(f"+{120 + i}+360"), True))
         assert bird.winfo_rooty() + feet == target.winfo_rooty()
+        assert target.winfo_rootx() == 120 + i
     result = {"moves": len(times), "follow_ms": stats(times)}
     result["cover_ms"] = change(lambda: (cover.deiconify(), cover.lift()), False)
     change(cover.withdraw, True)
