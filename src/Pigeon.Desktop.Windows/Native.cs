@@ -249,8 +249,20 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DestroyWindow(IntPtr window);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong32(IntPtr window, int index);
+
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr window, int index);
+
+    /// <summary>
+    /// В 32-битной <c>user32.dll</c> экспорта <c>GetWindowLongPtrW</c> нет — там это макрос над
+    /// <c>GetWindowLongW</c> (#116).
+    /// </summary>
+    public static IntPtr GetWindowLongPtr(IntPtr window, int index) =>
+        IntPtr.Size == 4
+            ? new IntPtr(GetWindowLong32(window, index))
+            : GetWindowLongPtr64(window, index);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

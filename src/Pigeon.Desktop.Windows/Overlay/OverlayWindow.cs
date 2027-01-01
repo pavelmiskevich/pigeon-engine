@@ -365,7 +365,7 @@ public sealed class TopmostKeeper : IDisposable
             return;
         }
 
-        if ((GetWindowLongPtrW(window, GwlExStyle).ToInt64() & WsExTopmost) != 0 || eventType == EventSystemForegroundId)
+        if ((GetWindowLongPtr(window, GwlExStyle).ToInt64() & WsExTopmost) != 0 || eventType == EventSystemForegroundId)
         {
             Raise();
         }

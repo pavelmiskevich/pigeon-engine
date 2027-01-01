@@ -92,7 +92,7 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
 
         try
         {
-            var applied = (uint)GetWindowLongPtrW(window, GwlExStyle).ToInt64();
+            var applied = (uint)GetWindowLongPtr(window, GwlExStyle).ToInt64();
             bool Has(uint flag) => (applied & flag) == flag;
 
             checks.Add(Check(Capability.TransparentOverlay, Has(WsExLayered), "WS_EX_LAYERED (попиксельная альфа через UpdateLayeredWindow)"));
