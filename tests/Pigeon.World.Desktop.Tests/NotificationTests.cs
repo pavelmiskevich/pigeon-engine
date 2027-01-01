@@ -67,11 +67,16 @@ public sealed class NotificationTests
         var seat = NotificationPerches.Find(FakeDesktop.LaptopScreen(), [Card], 90)!.Surface;
         Assert.True(motion.VisitNotification(seat));
         motion.Update(TimeSpan.Zero);
+        Assert.Contains(seat, world.Surfaces);
+        Assert.Empty(motion.OnWorldChanged(world.Refresh(), TimeSpan.FromMilliseconds(100)));
+        Assert.Contains(seat, world.Surfaces);
         motion.Update(TimeSpan.FromSeconds(3));
+        Assert.Empty(motion.OnWorldChanged(world.Refresh(), TimeSpan.FromSeconds(3)));
         Assert.Equal(Gait.Stand, motion.Body.Gait);
         Assert.Equal(seat.Y, motion.Body.Y);
         var before = motion.Body;
         var loss = motion.LeaveNotification(TimeSpan.FromSeconds(3), disappeared: true);
+        Assert.DoesNotContain(seat, world.Surfaces);
         Assert.Equal(DisplacementReason.PlaceGone, loss?.Reason);
         Assert.Equal(Gait.Fly, motion.Body.Gait);
         Assert.Equal(before.X, motion.Body.X);

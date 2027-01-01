@@ -150,7 +150,7 @@ public sealed class DesktopLocomotion
     /// <summary>Голубя несут курсором.</summary>
     public bool IsHeld => Body.Gait == Gait.Held;
 
-    public Surface? Notification { get; private set; }
+    public Surface? Notification => _world.Notification;
 
     public bool VisitNotification(Surface perch)
     {
@@ -169,7 +169,7 @@ public sealed class DesktopLocomotion
         }
 
         Abort();
-        Notification = perch;
+        _world.SetNotification(perch);
         _steps.Enqueue(new FlightStep([arc], perch));
         return true;
     }
@@ -386,7 +386,7 @@ public sealed class DesktopLocomotion
             return events;
         }
 
-        if (Notification is not null || Body.IsAirborne || _surface is not { } key)
+        if (Body.IsAirborne || _surface is not { } key)
         {
             return events;
         }
@@ -674,7 +674,7 @@ public sealed class DesktopLocomotion
 
     private void Abort()
     {
-        Notification = null;
+        _world.SetNotification(null);
         _steps.Clear();
         _step = null;
         _executing = null;
