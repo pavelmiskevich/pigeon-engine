@@ -7,13 +7,27 @@ namespace Pigeon.Desktop.Windows.Overlay;
 /// <param name="Id">Что вернёт <see cref="PopupMenu.Show"/>, если выбран этот пункт; больше нуля.</param>
 public sealed record MenuItem(int Id, string Text, bool Enabled = true);
 
+internal static class PopupMenuFocus
+{
+    public static bool ShouldRestore(
+        bool activatedOwner,
+        IntPtr previous,
+        IntPtr owner,
+        IntPtr currentForeground) =>
+        activatedOwner
+        && owner != IntPtr.Zero
+        && previous != IntPtr.Zero
+        && previous != owner
+        && currentForeground == owner;
+}
+
 /// <summary>
 /// Контекстное меню голубя (ТЗ §11.8): системное меню Windows у курсора.
 /// </summary>
 /// <remarks>
 /// Меню закрывается по клику мимо, только если его окно — активное, поэтому на время меню окно
 /// голубя становится активным. После закрытия активность возвращается окну, которое было
-/// активным до меню: голубь фокус не забирает.
+/// активным до меню, если пользователь не переключился на другое окно (#114).
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public static class PopupMenu
@@ -30,6 +44,13 @@ public static class PopupMenu
     public static int? Show(IntPtr owner, int x, int y, IReadOnlyList<MenuItem?> items)
     {
         ArgumentNullException.ThrowIfNull(items);
+        foreach (var item in items)
+        {
+            if (item is not null)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(item.Id, nameof(items));
+            }
+        }
 
         var menu = CreatePopupMenu();
         if (menu == IntPtr.Zero)
@@ -38,6 +59,7 @@ public static class PopupMenu
         }
 
         var previous = GetForegroundWindow();
+        var activated = false;
         try
         {
             foreach (var item in items)
@@ -48,12 +70,11 @@ public static class PopupMenu
                 }
                 else
                 {
-                    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(item.Id, nameof(items));
                     AppendMenuW(menu, MfString | (item.Enabled ? 0 : MfGrayed), (UIntPtr)item.Id, item.Text);
                 }
             }
 
-            SetForegroundWindow(owner);
+            activated = SetForegroundWindow(owner);
             var chosen = TrackPopupMenuEx(menu, TpmRightButton | TpmReturnCmd | TpmNoNotify, x, y, owner, IntPtr.Zero);
 
             // Иначе повторное меню закрывается сразу (известная особенность TrackPopupMenu).
@@ -63,7 +84,7 @@ public static class PopupMenu
         finally
         {
             DestroyMenu(menu);
-            if (previous != IntPtr.Zero && previous != owner)
+            if (PopupMenuFocus.ShouldRestore(activated, previous, owner, GetForegroundWindow()))
             {
                 SetForegroundWindow(previous);
             }

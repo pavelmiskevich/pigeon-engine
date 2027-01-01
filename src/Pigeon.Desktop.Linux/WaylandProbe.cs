@@ -5,6 +5,31 @@ using Pigeon.World.Desktop.Capabilities;
 
 namespace Pigeon.Desktop.Linux;
 
+internal static class WaylandProbeCallback
+{
+    public static void CollectGlobal(IntPtr data, IntPtr iface)
+    {
+        try
+        {
+            if (data == IntPtr.Zero || iface == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (GCHandle.FromIntPtr(data).Target is List<string> globals
+                && Marshal.PtrToStringUTF8(iface) is { } interfaceName)
+            {
+                globals.Add(interfaceName);
+            }
+        }
+#pragma warning disable CA1031 // Исключение не может пересекать границу [UnmanagedCallersOnly] — иначе FailFast (#116).
+        catch
+#pragma warning restore CA1031
+        {
+        }
+    }
+}
+
 /// <summary>
 /// Проба Wayland: возможности определяются набором глобальных протоколов композитора
 /// (docs/platform/capability-matrix.md, механизмы Wayland). Подключается к композитору, читает
@@ -15,8 +40,6 @@ internal static unsafe class WaylandProbe
 {
     private const string Client = "libwayland-client.so.0";
     private const int DisplayGetRegistry = 1;
-
-    private static readonly List<string> Globals = [];
 
     public static CapabilityProbeResult? Probe()
     {
@@ -44,12 +67,15 @@ internal static unsafe class WaylandProbe
             return null;
         }
 
+        var globals = new List<string>();
+        var handle = GCHandle.Alloc(globals);
         var listener = (IntPtr*)NativeMemory.Alloc(2, (nuint)sizeof(IntPtr));
+        var registry = IntPtr.Zero;
         try
         {
             // wl_display_get_registry — inline-функция над wl_proxy_marshal_constructor.
             var registryInterface = NativeLibrary.GetExport(library, "wl_registry_interface");
-            var registry = wl_proxy_marshal_constructor(display, DisplayGetRegistry, registryInterface, IntPtr.Zero);
+            registry = wl_proxy_marshal_constructor(display, DisplayGetRegistry, registryInterface, IntPtr.Zero);
             if (registry == IntPtr.Zero)
             {
                 return null;
@@ -57,28 +83,30 @@ internal static unsafe class WaylandProbe
 
             listener[0] = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, uint, void>)&OnGlobal;
             listener[1] = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&OnGlobalRemove;
-            Globals.Clear();
-            wl_proxy_add_listener(registry, (IntPtr)listener, IntPtr.Zero);
-            wl_display_roundtrip(display);
-            wl_proxy_destroy(registry);
-            return [.. Globals];
+            if (wl_proxy_add_listener(registry, (IntPtr)listener, GCHandle.ToIntPtr(handle)) < 0
+                || wl_display_roundtrip(display) < 0)
+            {
+                return null;
+            }
+
+            return globals;
         }
         finally
         {
+            if (registry != IntPtr.Zero)
+            {
+                wl_proxy_destroy(registry);
+            }
+
             wl_display_disconnect(display);
             NativeMemory.Free(listener);
+            handle.Free();
         }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnGlobal(IntPtr data, IntPtr registry, uint name, IntPtr iface, uint version)
-    {
-        var interfaceName = Marshal.PtrToStringUTF8(iface);
-        if (interfaceName is not null)
-        {
-            Globals.Add(interfaceName);
-        }
-    }
+    private static void OnGlobal(IntPtr data, IntPtr registry, uint name, IntPtr iface, uint version) =>
+        WaylandProbeCallback.CollectGlobal(data, iface);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnGlobalRemove(IntPtr data, IntPtr registry, uint name)

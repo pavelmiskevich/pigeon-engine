@@ -32,7 +32,7 @@ internal sealed class PigeonRenderer(OverlayWindow pigeon, OverlayWindow shadow)
         return data.ToArray();
     }
 
-    public void Draw(SpriteSheet sheet, int index, StageFrame frame)
+    public bool Draw(SpriteSheet sheet, int index, StageFrame frame, out int errorCode)
     {
         var layout = PigeonPainter.PigeonLayout(sheet.Metrics, frame.Scale, frame.FacingLeft);
         PigeonPainter.DrawPigeon(_pigeon.Canvas(layout.Size), sheet, index, frame.Scale, frame.FacingLeft);
@@ -48,8 +48,16 @@ internal sealed class PigeonRenderer(OverlayWindow pigeon, OverlayWindow shadow)
         }
 
         // Тень лежит на земле под голубем, даже когда он в воздухе.
-        shadow.Present(frame.AnchorX + shadowLayout.Origin.X, frame.GroundY + shadowLayout.Origin.Y);
-        pigeon.Present(frame.AnchorX + layout.Origin.X, frame.AnchorY + layout.Origin.Y);
+        var shadowOk = shadow.Present(frame.AnchorX + shadowLayout.Origin.X, frame.GroundY + shadowLayout.Origin.Y);
+        var pigeonOk = pigeon.Present(frame.AnchorX + layout.Origin.X, frame.AnchorY + layout.Origin.Y);
+        if (!pigeonOk || !shadowOk)
+        {
+            errorCode = !pigeonOk ? pigeon.LastPresentError : shadow.LastPresentError;
+            return false;
+        }
+
+        errorCode = 0;
+        return true;
     }
 
     public void Dispose()
