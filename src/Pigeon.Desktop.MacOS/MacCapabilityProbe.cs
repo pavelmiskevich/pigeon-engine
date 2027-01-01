@@ -132,7 +132,15 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
                 }
             }
 
-            var pointsRect = new PixelRect((int)bounds.X, (int)bounds.Y, (int)bounds.Width, (int)bounds.Height);
+            if (!QuartzLayout.TryRoundToInt(bounds.X, out var x) ||
+                !QuartzLayout.TryRoundToInt(bounds.Y, out var y) ||
+                !QuartzLayout.TryRoundToInt(bounds.Width, out var width) ||
+                !QuartzLayout.TryRoundToInt(bounds.Height, out var height))
+            {
+                return [];
+            }
+
+            var pointsRect = new PixelRect(x, y, width, height);
             monitors.Add(new QuartzDisplay(pointsRect, scale, id == main));
         }
 

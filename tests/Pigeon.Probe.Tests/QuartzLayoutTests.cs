@@ -34,6 +34,69 @@ public sealed class QuartzLayoutTests
     }
 
     [Fact]
+    public void ThreeScreensTwoOverOne_TriesSecondTouchingParentToAvoidOverlap()
+    {
+        var monitors = QuartzLayout.Arrange([
+            new(new PixelRect(0, 0, 1000, 1000), 1, true),
+            new(new PixelRect(1000, 0, 1000, 1000), 2, false),
+            new(new PixelRect(0, 1000, 2000, 1000), 1, false),
+        ]);
+
+        Assert.Equal(3, monitors.Count);
+        Assert.Equal(new PixelRect(0, 0, 1000, 1000), monitors[0].Bounds);
+        Assert.Equal(new PixelRect(1000, 0, 2000, 2000), monitors[1].Bounds);
+        Assert.Equal(new PixelRect(0, 2000, 2000, 1000), monitors[2].Bounds);
+    }
+
+    [Fact]
+    public void UniformScale_AllowsGapAndCornerTouchingLayouts()
+    {
+        var gap = QuartzLayout.Arrange([
+            new(new PixelRect(0, 0, 1920, 1080), 2, true),
+            new(new PixelRect(2120, 0, 1920, 1080), 2, false),
+        ]);
+        Assert.Equal(2, gap.Count);
+        Assert.Equal(new PixelRect(4240, 0, 3840, 2160), gap[1].Bounds);
+
+        var corner = QuartzLayout.Arrange([
+            new(new PixelRect(0, 0, 1920, 1080), 1, true),
+            new(new PixelRect(1920, 1080, 1920, 1080), 1, false),
+        ]);
+        Assert.Equal(2, corner.Count);
+        Assert.Equal(new PixelRect(1920, 1080, 1920, 1080), corner[1].Bounds);
+    }
+
+    [Fact]
+    public void InvalidOrAmbiguousLayouts_ReturnEmpty()
+    {
+        Assert.Empty(QuartzLayout.Arrange([]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, 1920, 1080), 1, false)]));
+        Assert.Empty(QuartzLayout.Arrange([
+            new(new PixelRect(0, 0, 1920, 1080), 1, true),
+            new(new PixelRect(1000, 0, 1920, 1080), 1, false),
+        ]));
+        Assert.Empty(QuartzLayout.Arrange([
+            new(new PixelRect(0, 0, 1920, 1080), 1, true),
+            new(new PixelRect(2120, 0, 1920, 1080), 2, false),
+        ]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, 1920, 1080), 0, true)]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, 1920, 1080), double.NaN, true)]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, 1920, 1080), double.PositiveInfinity, true)]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, 0, 1080), 1, true)]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, 100, 100), 0.0001, true)]));
+        Assert.Empty(QuartzLayout.Arrange([new(new PixelRect(0, 0, int.MaxValue, 100), 2, true)]));
+    }
+
+    [Fact]
+    public void TryRoundToInt_RoundsNegativeFractionsAndRejectsOverflow()
+    {
+        Assert.True(QuartzLayout.TryRoundToInt(-1919.6, out var rounded));
+        Assert.Equal(-1920, rounded);
+        Assert.False(QuartzLayout.TryRoundToInt(double.NaN, out _));
+        Assert.False(QuartzLayout.TryRoundToInt(1e20, out _));
+    }
+
+    [Fact]
     public void MissingOwnerDoesNotStopTheSearch()
     {
         var owners = new[] { -1, 0, 42, 43 };

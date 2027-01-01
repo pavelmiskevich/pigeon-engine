@@ -21,6 +21,7 @@ public static class QuartzLayout
         }
 
         var placed = new List<(QuartzDisplay Display, PixelRect Rect)>();
+        var connected = true;
         while (ordered.Count != 0)
         {
             var found = false;
@@ -28,19 +29,32 @@ public static class QuartzLayout
             {
                 var display = ordered[i];
                 var p = display.Points;
-                var size = new PixelRect(0, 0, Pixels(p.Width, display.Scale), Pixels(p.Height, display.Scale));
-                PixelRect? candidate = display.Primary ? size : null;
-                foreach (var (parent, rect) in placed)
+                if (!TryPixels(p.Width, display.Scale, out var width) || width <= 0 ||
+                    !TryPixels(p.Height, display.Scale, out var height) || height <= 0)
                 {
-                    var neighbor = Attach(parent, rect, p, size);
-                    if (neighbor is not null)
+                    return [];
+                }
+
+                var size = new PixelRect(0, 0, width, height);
+                PixelRect? candidate = null;
+                if (display.Primary)
+                {
+                    candidate = !placed.Any(item => Overlaps(item.Rect, size)) ? size : null;
+                }
+                else
+                {
+                    foreach (var (parent, rect) in placed)
                     {
-                        candidate = neighbor;
-                        break;
+                        if (TryAttach(parent, rect, display, size, out var neighbor) &&
+                            !placed.Any(item => Overlaps(item.Rect, neighbor)))
+                        {
+                            candidate = neighbor;
+                            break;
+                        }
                     }
                 }
 
-                if (candidate is not { } next || placed.Any(item => Overlaps(item.Rect, next)))
+                if (candidate is not { } next)
                 {
                     continue;
                 }
@@ -53,51 +67,148 @@ public static class QuartzLayout
 
             if (!found)
             {
-                // Не объявляем L2 для раскладки, которую нельзя достоверно восстановить.
+                connected = false;
+                break;
+            }
+        }
+
+        if (!connected)
+        {
+            // Для однородного масштаба раскладка с зазором или касанием углом однозначна.
+            var uniformScale = displays[0].Scale;
+            if (displays.Any(d => d.Scale != uniformScale))
+            {
+                // Не объявляем L2 для смешанной раскладки, которую нельзя достоверно восстановить.
                 return [];
             }
+
+            return ArrangeUniform(displays, uniformScale);
         }
 
         return placed.Select(item => new MonitorInfo(item.Rect, item.Rect, item.Display.Scale, item.Display.Primary)).ToList();
     }
 
-    private static int Pixels(int value, double scale) => checked((int)Math.Round(value * scale));
+    public static bool TryRoundToInt(double value, out int result)
+    {
+        if (double.IsFinite(value))
+        {
+            var rounded = Math.Round(value);
+            if (rounded is >= int.MinValue and <= int.MaxValue)
+            {
+                result = (int)rounded;
+                return true;
+            }
+        }
+
+        result = 0;
+        return false;
+    }
+
+    private static bool TryPixels(int value, double scale, out int pixels) =>
+        TryRoundToInt(value * scale, out pixels);
+
+    private static List<MonitorInfo> ArrangeUniform(IReadOnlyList<QuartzDisplay> displays, double scale)
+    {
+        var primary = displays.First(d => d.Primary);
+        var originX = primary.Points.X;
+        var originY = primary.Points.Y;
+        var result = new List<MonitorInfo>(displays.Count);
+        foreach (var display in displays.OrderByDescending(d => d.Primary))
+        {
+            var p = display.Points;
+            if (!TryPixels(p.X - originX, scale, out var x) ||
+                !TryPixels(p.Y - originY, scale, out var y) ||
+                !TryPixels(p.Width, scale, out var width) || width <= 0 ||
+                !TryPixels(p.Height, scale, out var height) || height <= 0)
+            {
+                return [];
+            }
+
+            var rect = new PixelRect(x, y, width, height);
+            if (result.Any(item => Overlaps(item.Bounds, rect)))
+            {
+                return [];
+            }
+
+            result.Add(new MonitorInfo(rect, rect, scale, display.Primary));
+        }
+
+        return result;
+    }
 
     private static bool Overlaps(PixelRect a, PixelRect b) =>
         a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height;
 
-    private static PixelRect? Attach(QuartzDisplay parent, PixelRect rect, PixelRect p, PixelRect size)
+    private static bool TryAttach(QuartzDisplay parent, PixelRect rect, QuartzDisplay display, PixelRect size, out PixelRect attached)
     {
+        attached = default;
         var a = parent.Points;
+        var p = display.Points;
         // Совмещаем начало общего участка. Отступ измеряется в масштабе того экрана, на котором он лежит.
-        var x = rect.X + Pixels(p.X - a.X, p.X >= a.X ? parent.Scale : (double)size.Width / p.Width);
-        var y = rect.Y + Pixels(p.Y - a.Y, p.Y >= a.Y ? parent.Scale : (double)size.Height / p.Height);
+        if (!TryPixels(p.X - a.X, p.X >= a.X ? parent.Scale : display.Scale, out var offsetX) ||
+            !TryPixels(p.Y - a.Y, p.Y >= a.Y ? parent.Scale : display.Scale, out var offsetY) ||
+            !TryAdd(rect.X, offsetX, out var x) ||
+            !TryAdd(rect.Y, offsetY, out var y))
+        {
+            return false;
+        }
+
         if (a.Y < p.Y + p.Height && p.Y < a.Y + a.Height)
         {
-            if (p.X == a.X + a.Width)
+            if (p.X == a.X + a.Width && TryAdd(rect.X, rect.Width, out var right))
             {
-                return size with { X = rect.X + rect.Width, Y = y };
+                attached = size with { X = right, Y = y };
+                return true;
             }
 
-            if (p.X + p.Width == a.X)
+            if (p.X + p.Width == a.X && TrySubtract(rect.X, size.Width, out var left))
             {
-                return size with { X = rect.X - size.Width, Y = y };
+                attached = size with { X = left, Y = y };
+                return true;
             }
         }
 
         if (a.X < p.X + p.Width && p.X < a.X + a.Width)
         {
-            if (p.Y == a.Y + a.Height)
+            if (p.Y == a.Y + a.Height && TryAdd(rect.Y, rect.Height, out var bottom))
             {
-                return size with { X = x, Y = rect.Y + rect.Height };
+                attached = size with { X = x, Y = bottom };
+                return true;
             }
 
-            if (p.Y + p.Height == a.Y)
+            if (p.Y + p.Height == a.Y && TrySubtract(rect.Y, size.Height, out var top))
             {
-                return size with { X = x, Y = rect.Y - size.Height };
+                attached = size with { X = x, Y = top };
+                return true;
             }
         }
 
-        return null;
+        return false;
+    }
+
+    private static bool TryAdd(int left, int right, out int sum)
+    {
+        var value = (long)left + right;
+        if (value is >= int.MinValue and <= int.MaxValue)
+        {
+            sum = (int)value;
+            return true;
+        }
+
+        sum = 0;
+        return false;
+    }
+
+    private static bool TrySubtract(int left, int right, out int diff)
+    {
+        var value = (long)left - right;
+        if (value is >= int.MinValue and <= int.MaxValue)
+        {
+            diff = (int)value;
+            return true;
+        }
+
+        diff = 0;
+        return false;
     }
 }
