@@ -344,8 +344,12 @@ public sealed class DesktopLocomotion
 
         if (_world.Surfaces.FirstOrDefault(s => s.Key == key) is { } surface)
         {
-            // Поверхность могла сдвинуться (смена разрешения, масштаба, высоты панели).
-            Body = Body with { X = Math.Clamp(Body.X, surface.Left + Margin(surface), surface.Right - Margin(surface)), Y = surface.Y, GroundY = surface.Y };
+            // Поверхность могла сдвинуться или сузиться (смена разрешения, масштаба, высоты панели).
+            var margin = Margin(surface);
+            var minX = surface.Left + margin;
+            var maxX = Math.Max(minX, surface.Right - margin);
+            Body = Body with { X = Math.Clamp(Body.X, minX, maxX), Y = surface.Y, GroundY = surface.Y };
+            ClampWalkSteps(minX, maxX);
             return events;
         }
 
@@ -621,6 +625,35 @@ public sealed class DesktopLocomotion
         _surface = null;
         var drop = Math.Max(1, landing.Y - y);
         _steps.Enqueue(new FlightStep([new ArcLeg((x, y), (x, (y + landing.Y) / 2), (x, landing.Y), FlightTime(drop, monitor.Scale))], landing, SkipTakeOff: true));
+    }
+
+    private void ClampWalkSteps(double minX, double maxX)
+    {
+        if (_step is WalkStep active)
+        {
+            _step = new WalkStep(Math.Clamp(active.TargetX, minX, maxX));
+        }
+        else if (_step is FlightStep)
+        {
+            return;
+        }
+
+        var count = _steps.Count;
+        var beforeFlight = true;
+        for (var i = 0; i < count; i++)
+        {
+            var queued = _steps.Dequeue();
+            if (queued is FlightStep)
+            {
+                beforeFlight = false;
+            }
+            else if (beforeFlight && queued is WalkStep walk)
+            {
+                queued = new WalkStep(Math.Clamp(walk.TargetX, minX, maxX));
+            }
+
+            _steps.Enqueue(queued);
+        }
     }
 
     private void Abort()
