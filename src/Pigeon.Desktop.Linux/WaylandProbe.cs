@@ -47,9 +47,11 @@ internal static unsafe class WaylandProbe
         var listener = (IntPtr*)NativeMemory.Alloc(2, (nuint)sizeof(IntPtr));
         try
         {
-            // wl_display_get_registry — inline-функция над wl_proxy_marshal_constructor.
+            // wl_display.get_registry принимает один new_id. Передаём массив из одного
+            // нулевого union wl_argument через API с фиксированной сигнатурой.
             var registryInterface = NativeLibrary.GetExport(library, "wl_registry_interface");
-            var registry = wl_proxy_marshal_constructor(display, DisplayGetRegistry, registryInterface, IntPtr.Zero);
+            nint argument = 0;
+            var registry = wl_proxy_marshal_array_constructor(display, DisplayGetRegistry, &argument, registryInterface);
             if (registry == IntPtr.Zero)
             {
                 return null;
@@ -93,7 +95,6 @@ internal static unsafe class WaylandProbe
         var toplevels = new[] { "zwlr_foreign_toplevel_manager_v1", "org_kde_plasma_window_management", "ext_foreign_toplevel_list_v1" }
             .Where(Has).ToList();
         var toplevelMechanism = toplevels.Count == 0 ? "foreign-toplevel" : string.Join(", ", toplevels);
-        var outputs = globals.Count(g => g == "wl_output");
         var idle = new[] { "ext_idle_notifier_v1", "org_kde_kwin_idle" }.Where(Has).ToList();
 
         var checks = new List<CapabilityCheck>
@@ -109,10 +110,7 @@ internal static unsafe class WaylandProbe
             layerShell
                 ? new(Capability.NoFocusNoTaskbar, CapabilityStatus.Available, "layer-shell surface, keyboard_interactivity = none")
                 : new(Capability.NoFocusNoTaskbar, CapabilityStatus.Limited, "xdg_toplevel", "обычное окно видно в переключателе окон"),
-            outputs > 0
-                ? new(Capability.MonitorEnumeration, CapabilityStatus.Available,
-                    Has("zxdg_output_manager_v1") ? "wl_output + zxdg_output_manager_v1" : "wl_output", $"мониторов: {outputs}")
-                : new(Capability.MonitorEnumeration, CapabilityStatus.Unavailable, "wl_output", "мониторы не объявлены"),
+            WaylandOutputs.Check(globals),
             new(Capability.MonitorEvents, CapabilityStatus.Available, "wl_registry: появление и удаление wl_output", Verified: false),
             new(Capability.GlobalCursor, CapabilityStatus.Unavailable, "—",
                 "глобального курсора в протоколе нет: позиция известна только над голубем"),
@@ -161,9 +159,8 @@ internal static unsafe class WaylandProbe
     [DllImport(Client)]
     private static extern int wl_display_roundtrip(IntPtr display);
 
-    // Вариадическая функция; на Linux x64 и arm64 аргументы-указатели передаются как у обычной.
     [DllImport(Client)]
-    private static extern IntPtr wl_proxy_marshal_constructor(IntPtr proxy, uint opcode, IntPtr iface, IntPtr newId);
+    private static extern IntPtr wl_proxy_marshal_array_constructor(IntPtr proxy, uint opcode, nint* arguments, IntPtr iface);
 
     [DllImport(Client)]
     private static extern int wl_proxy_add_listener(IntPtr proxy, IntPtr implementation, IntPtr data);

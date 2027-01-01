@@ -85,5 +85,8 @@ public sealed record CapabilityCheck(
 {
     public string Id => $"C{(int)Capability}";
 
-    public bool IsUsable => Status is CapabilityStatus.Available or CapabilityStatus.Limited;
+    /// <summary>Проверено только объявление протокола, данных для мира ещё нет.</summary>
+    public bool DeclarationOnly { get; init; }
+
+    public bool IsUsable => !DeclarationOnly && Status is CapabilityStatus.Available or CapabilityStatus.Limited;
 }
