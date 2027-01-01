@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   build:
+    timeout-minutes: 30
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -32,13 +33,13 @@ jobs:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Probe script check
         shell: bash
         run: bash tools/ci/test-capability-probe.sh
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
 
@@ -47,6 +48,18 @@ jobs:
 
       - name: Build
         run: dotnet build PigeonEngine.slnx -c Release --no-restore
+
+      - name: Проверка поставки Windows с атласом
+        if: matrix.name == 'windows-x64'
+        shell: pwsh
+        run: |
+          dotnet publish src/Pigeon.Desktop -c Release -o artifacts/desktop --no-restore
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project tools/Pigeon.SpriteBake -c Release --no-build -- --out artifacts/desktop/sprites/pigeon-black
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in 'Pigeon.Desktop.exe', 'sprites/pigeon-black/idle@1x.json', 'sprites/pigeon-black/idle@1x.png') {
+            if (!(Test-Path -LiteralPath "artifacts/desktop/$file" -PathType Leaf)) { throw "Нет файла $file" }
+          }
 
       - name: Test
         run: dotnet test --solution PigeonEngine.slnx -c Release --no-build
@@ -66,7 +79,7 @@ jobs:
         if: matrix.name == 'macos-arm64'
         run: dotnet publish tools/Pigeon.Probe -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -p:InvariantGlobalization=true -p:DebugType=none -o artifacts/probe/osx-arm64
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: probe-${{ matrix.name }}
           path: |
@@ -79,19 +92,20 @@ jobs:
   # Ядро в .NET WebAssembly: те же эталонные хеши, что в .NET-тестах, в headless Chrome
   # (MVP-0, S0.7; ADR-0014, ADR-0016).
   core-in-wasm:
+    timeout-minutes: 25
     name: core-in-wasm
     runs-on: ubuntu-latest
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
@@ -114,15 +128,16 @@ jobs:
   # Проба на Windows Server 2022 — та же кодовая база, что Windows 10 21H2 (сборка 20348):
   # проверка API Windows 10 без отдельной машины (S0.3).
   probe-windows-10-base:
+    timeout-minutes: 20
     name: probe-windows-10-base
     runs-on: windows-2022
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
 
@@ -138,7 +153,7 @@ jobs:
         shell: bash
         run: bash tools/ci/capability-probe.sh probe-windows-10-base
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: probe-windows-10-base
           path: probe-windows-10-base.json
