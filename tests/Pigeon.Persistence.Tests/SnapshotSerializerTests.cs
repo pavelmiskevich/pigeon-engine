@@ -31,6 +31,88 @@ public sealed class SnapshotSerializerTests
         new(new AffordanceId(2), new PlaceKey("desktop/external"), AffordanceKind.TerritoryZone, 0.6, 0.1, TimeSpan.FromSeconds(30));
 
     [Fact]
+    public void AdvisorResponse_RoundTripsPendingAndReplaysWithoutProvider()
+    {
+        var sim = new PigeonSimulation(21, SimulationOptions.Desktop);
+        var answer = new AI.Advice(42, AI.AdvisorReason.Chose, "typesafe/jev-1.14-20261014", 0, 0.7,
+            [new AI.AdvisorVote(IntentKind.Rest, new AffordanceId(12), 1)], 1);
+        sim.Submit(new AdviceReceived(answer));
+        var restored = PigeonSimulation.Restore(SnapshotSerializer.Deserialize(SnapshotSerializer.Serialize(sim.CreateSnapshot())));
+        restored.RunTicks(100);
+        sim.RunTicks(100);
+
+        var recorded = Assert.IsType<AdviceReceived>(restored.Journal[0].Event).Answer;
+        Assert.Equal(answer, recorded);
+        Assert.Equal(sim.ComputeStateHash(), restored.ComputeStateHash());
+    }
+
+    [Fact]
+    public void AdvisorResponse_SurvivesIntermediateTicks_RoundTripsSnapshot_AndReplays()
+    {
+        var baseline = new PigeonSimulation(21, SimulationOptions.Desktop);
+        var advised = new PigeonSimulation(21, SimulationOptions.Desktop);
+
+        // В режиме тишины без affordances каталог оставляет три тихих варианта: Rest, Sleep, Groom.
+        baseline.Submit(new QuietChanged(true));
+        advised.Submit(new QuietChanged(true));
+        baseline.RunTicks(1);
+        advised.RunTicks(1);
+
+        AI.AdvisorVote[] votes =
+        [
+            new(IntentKind.Rest, null, 0.2),
+            new(IntentKind.Sleep, null, 0.2),
+            new(IntentKind.Groom, null, 0.6),
+        ];
+        var advice = new AI.Advice(9, AI.AdvisorReason.Chose, "typesafe/jev-1.14-20261014", 2, 0.6, votes, 1);
+
+        // Подаём совет на тик 2 (не-решающий тик), проверяем тик 3, снимок и решение на тике 5.
+        advised.Submit(new AdviceReceived(advice));
+        advised.RunTicks(1); // тик 2: AdviceReceived применён, решения нет
+        baseline.RunTicks(1);
+        advised.RunTicks(1); // тик 3: промежуточный тик, совет должен сохраниться
+        baseline.RunTicks(1);
+
+        var restored = PigeonSimulation.Restore(SnapshotSerializer.Deserialize(SnapshotSerializer.Serialize(advised.CreateSnapshot())));
+        Assert.Equal(advised.ComputeStateHash(), restored.ComputeStateHash());
+
+        advised.RunTicks(1); // тик 4: ещё один промежуточный тик
+        restored.RunTicks(1);
+        baseline.RunTicks(1);
+
+        advised.Submit(new UserPoked());
+        restored.Submit(new UserPoked());
+        baseline.Submit(new UserPoked());
+        advised.RunTicks(1); // тик 5: решение с учётом совета
+        restored.RunTicks(1);
+        baseline.RunTicks(1);
+
+        Assert.DoesNotContain(baseline.LastDecision!.Pool, o => o.Factors.Any(f => f.Key == "advisor"));
+        Assert.Contains(advised.LastDecision!.Pool, o => o.Factors.Any(f => f.Key == "advisor"));
+        Assert.Equal(advised.ComputeStateHash(), restored.ComputeStateHash());
+
+        var replayed = PigeonSimulation.Replay(advised.Seed, advised.Options, advised.Journal, advised.Tick);
+        Assert.Equal(advised.ComputeStateHash(), replayed.ComputeStateHash());
+
+        // Совет потребляется одним решением и не переносится на следующее.
+        advised.Submit(new UserPoked());
+        advised.RunTicks(1); // тик 6
+        Assert.DoesNotContain(advised.LastDecision!.Pool, o => o.Factors.Any(f => f.Key == "advisor"));
+    }
+
+    [Fact]
+    public void AdvisorResponse_CorruptedPayload_ThrowsInvalidDataException()
+    {
+        Assert.Throws<InvalidDataException>(() => InputEventCodec.Decode(InputEventCodec.AdviceReceived, "{broken"));
+        Assert.Throws<InvalidDataException>(() => InputEventCodec.Decode(
+            InputEventCodec.AdviceReceived,
+            """{"contextVersion":1,"reason":0,"modelSnapshot":"m","index":0,"confidence":2,"votes":[{"intent":0,"target":null,"probability":1}],"weight":1}"""));
+        Assert.Throws<InvalidDataException>(() => InputEventCodec.Decode(
+            InputEventCodec.AdviceReceived,
+            """{"contextVersion":1,"reason":0,"modelSnapshot":"m","index":0,"confidence":1,"votes":[{"intent":0,"target":null,"probability":1}],"weight":9}"""));
+    }
+
+    [Fact]
     public void Version4_RoundTripsMemoryAndLifeStory()
     {
         var original = LivedSnapshot();

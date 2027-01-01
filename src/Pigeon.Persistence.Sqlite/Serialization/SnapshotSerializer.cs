@@ -63,7 +63,9 @@ public static class SnapshotSerializer
             snapshot.Pigeon.AbsenceSeconds,
             [.. (snapshot.Pigeon.Memory ?? []).Select(m => new PlaceMemoryDto(m.Place.Value, m.Familiarity, m.LastSeen, m.Visits, m.Territory))],
             [.. (snapshot.Pigeon.LifeStory ?? []).Select(e => new LifeEventDto(e.Key, (int)e.Kind, e.Place?.Value, e.Tick, e.LifeSeconds, e.Version))],
-            snapshot.Quiet ? true : null);
+            snapshot.Quiet ? true : null,
+            snapshot.PendingAdvice is { } advice ? InputEventCodec.ToAdviceDto(advice) : null,
+            snapshot.PendingAdvice is null ? null : snapshot.PendingAdviceTick);
 
     private static SimulationSnapshot FromDto(SnapshotDto dto)
     {
@@ -123,7 +125,9 @@ public static class SnapshotSerializer
             pending,
             [.. (dto.Cooldowns ?? []).Select(c => KeyValuePair.Create((IntentKind)c.Intent, c.UntilTick))],
             affordances,
-            dto.Quiet ?? false);
+            dto.Quiet ?? false,
+            dto.PendingAdvice is { } advice ? InputEventCodec.FromAdviceDto(advice) : null,
+            dto.PendingAdvice is null ? 0 : dto.PendingAdviceTick ?? 0);
     }
 
     private static PlaceKey? ResolveIntentPlace(int formatVersion, AffordanceId? intentTarget, IReadOnlyList<Affordance> affordances)

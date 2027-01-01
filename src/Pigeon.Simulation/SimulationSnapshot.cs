@@ -32,7 +32,9 @@ public sealed record SimulationSnapshot(
     IReadOnlyList<JournalEntry> Pending,
     IReadOnlyList<KeyValuePair<IntentKind, long>> Cooldowns,
     IReadOnlyList<Affordance> Affordances,
-    bool Quiet = false)
+    bool Quiet = false,
+    Advice? PendingAdvice = null,
+    long PendingAdviceTick = 0)
 {
     /// <summary>
     /// 4 — память мест, хроника жизни, место цели и полное время отсутствия (#33); 3 — цель и план намерения, кулдауны и affordances мира (M1.2); 2 — личность, потребности
@@ -134,6 +136,11 @@ public sealed record SimulationSnapshot(
 
             previousTick = entry.Tick;
             hasPrevious = true;
+        }
+
+        if (PendingAdvice is not null && (PendingAdviceTick <= 0 || PendingAdviceTick > Tick))
+        {
+            throw new ArgumentException("Тик ожидающего совета в снимке вне диапазона выполненных тиков.");
         }
 
         return (pigeon, streams, cooldowns, observed.Affordances);

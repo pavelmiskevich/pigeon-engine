@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Pigeon.AI/Pigeon.AI.csproj" />
+  </ItemGroup>
+</Project>
