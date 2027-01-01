@@ -1,7 +1,7 @@
 // Хост Desktop (MVP-1): голубь живёт на поверхностях экрана Windows (M1.3) и рисуется кадрами
 // атласа в окне-оверлее (M1.4, ADR-0021, ADR-0023).
 //
-//   Pigeon.Desktop [--sprites <каталог>] [--data <каталог>] [--measure <файл.json>]
+//   Pigeon.Desktop [--sprites <каталог>] [--data <каталог>] [--measure <файл.json>] [--show-in-capture]
 //
 // Листы спрайтов собирает tools/Pigeon.SpriteBake; по умолчанию ищутся рядом с программой
 // (sprites/pigeon-black) и в assets/sprites/pigeon-black выше по дереву каталогов.
@@ -41,6 +41,7 @@ Velopack.VelopackApp.Build()
 
 string? Option(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
 
+var showInCapture = Array.IndexOf(args, "--show-in-capture") >= 0;
 var measure = Option("--measure");
 var data = Option("--data")
     ?? (measure is not null
@@ -92,7 +93,7 @@ try
         _ = Task.Run(() => ReleaseUpdates.CheckAsync(log));
     }
 
-    var code = new DesktopHost(sprites, measure is null ? null : new Measurement(measure), log, session).Run(firstRun);
+    var code = new DesktopHost(sprites, measure is null ? null : new Measurement(measure), log, session, showInCapture).Run(firstRun);
     log.Info($"Выход, код {code}.");
     return code;
 }

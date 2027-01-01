@@ -81,6 +81,36 @@ public sealed class SnapshotSerializerTests
     }
 
     [Fact]
+    public void Version3_WithActiveTarget_RestoresIntentPlaceFromAffordances()
+    {
+        var json = Version3
+            .Replace("\"intent\":0", "\"intent\":9", StringComparison.Ordinal)
+            .Replace("\"intentTarget\":null", "\"intentTarget\":2", StringComparison.Ordinal);
+
+        var snapshot = SnapshotSerializer.Deserialize(json);
+        Assert.Equal(External.PlaceKey, snapshot.Pigeon.IntentPlace);
+
+        var simulation = PigeonSimulation.Restore(snapshot);
+        simulation.Submit(new ActionFinished(IntentKind.Relocate, snapshot.Pigeon.IntentStartedTick, ActionOutcome.Completed));
+        simulation.RunTicks(1);
+
+        var entry = Assert.Single(simulation.Pigeon.Memory.Entries, e => e.Place == External.PlaceKey);
+        Assert.Equal(1, entry.Visits);
+    }
+
+    [Fact]
+    public void Version3_WithMissingTarget_LeavesIntentPlaceNull()
+    {
+        var json = Version3
+            .Replace("\"intent\":0", "\"intent\":9", StringComparison.Ordinal)
+            .Replace("\"intentTarget\":null", "\"intentTarget\":999", StringComparison.Ordinal);
+
+        var snapshot = SnapshotSerializer.Deserialize(json);
+
+        Assert.Null(snapshot.Pigeon.IntentPlace);
+    }
+
+    [Fact]
     public void Version2_IsUpgradedWithTheBornEntryToo()
     {
         const string v2 = """

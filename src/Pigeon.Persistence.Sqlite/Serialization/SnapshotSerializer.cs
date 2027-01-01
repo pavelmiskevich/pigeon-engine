@@ -93,6 +93,9 @@ public static class SnapshotSerializer
         }
 
         var (memory, story) = MemoryAndStory(dto);
+        var affordances = FromDto(dto.Affordances ?? []);
+        var intentTarget = dto.IntentTarget is { } target ? new AffordanceId(target) : (AffordanceId?)null;
+        var intentPlace = Place(dto.IntentPlace) ?? ResolveIntentPlace(dto.FormatVersion, intentTarget, affordances);
 
         // В формате 2 у намерения не было цели и плана: оно завершается на следующем тике.
         var pigeon = new PigeonStateSnapshot(
@@ -101,9 +104,9 @@ public static class SnapshotSerializer
             new Mood(mood.Valence, mood.Arousal, mood.Stress),
             (IntentKind)dto.Intent,
             dto.IntentStartedTick,
-            dto.IntentTarget is { } target ? new AffordanceId(target) : null,
+            intentTarget,
             dto.IntentEndsTick ?? Math.Max(dto.Tick, dto.IntentStartedTick),
-            Place(dto.IntentPlace),
+            intentPlace,
             dto.AbsenceSeconds ?? 0,
             memory,
             story);
@@ -119,8 +122,26 @@ public static class SnapshotSerializer
             dto.JournalLength,
             pending,
             [.. (dto.Cooldowns ?? []).Select(c => KeyValuePair.Create((IntentKind)c.Intent, c.UntilTick))],
-            FromDto(dto.Affordances ?? []),
+            affordances,
             dto.Quiet ?? false);
+    }
+
+    private static PlaceKey? ResolveIntentPlace(int formatVersion, AffordanceId? intentTarget, IReadOnlyList<Affordance> affordances)
+    {
+        if (formatVersion >= SimulationSnapshot.CurrentFormatVersion || intentTarget is not { } target)
+        {
+            return null;
+        }
+
+        foreach (var affordance in affordances)
+        {
+            if (affordance.Id == target)
+            {
+                return affordance.PlaceKey;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
