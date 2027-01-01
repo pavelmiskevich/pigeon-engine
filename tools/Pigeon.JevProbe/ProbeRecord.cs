@@ -30,6 +30,18 @@ internal sealed record ProbeRecord
 
     [JsonIgnore]
     public bool IsOk => Outcome == Outcomes.Ok;
+
+    /// <summary>
+    /// Посторонний вариант в уже записанном ответе, описание для ошибки схемы; null, если всё известно.
+    /// У строки с ошибкой транспорта варианта нет — сверять не с чем, поэтому проверка только для
+    /// успешных строк. Варианты ситуации берутся из сценария <c>архетип/ситуация</c>, а если такого
+    /// сценария в каталоге нет (запись старше каталога), сверять не с чем. Разбор ответа и сводка
+    /// держат одно правило (#99).
+    /// </summary>
+    public string? UnknownVariant(IReadOnlyDictionary<string, Scenario> scenarios) =>
+        IsOk && scenarios.TryGetValue($"{Archetype}/{Situation}", out var scenario)
+            ? ResponseParser.UnknownVariant(Choice, Probabilities, scenario)
+            : null;
 }
 
 internal static class Outcomes
@@ -83,15 +95,16 @@ internal static class ResponseParser
         var intent = Answer(answers, RequestBuilder.IntentQuestion, "choice");
         var choice = intent["choice"]?.GetValue<string>()
             ?? throw new FormatException("В ответе choice нет поля choice.");
-        if (scenario.Situation.Options.All(o => o.Key != choice))
-        {
-            throw new FormatException($"Jev выбрал вариант вне списка: {choice}.");
-        }
 
         Dictionary<string, double>? probabilities = null;
         if (intent["probabilities"] is JsonObject p)
         {
             probabilities = p.ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<double>(), StringComparer.Ordinal);
+        }
+
+        if (UnknownVariant(choice, probabilities, scenario) is { } unknown)
+        {
+            throw new FormatException(unknown);
         }
 
         double? react = scenario.Situation.UnusualEvent is null
@@ -112,6 +125,29 @@ internal static class ResponseParser
             intent["confidence"]?.GetValue<double>(),
             react,
             remember);
+    }
+
+    /// <summary>
+    /// Вариант вне списка вариантов ситуации: выбранный вариант или ключ распределения вероятностей;
+    /// null, если все варианты известны. Распределение с посторонним ключом раньше проходило разбор,
+    /// становилось лидером и роняло сводку на вариантах Autonomous (#99). Пустой choice — тоже чужой
+    /// вариант: с пустым ключом распределения сводка падала так же.
+    /// </summary>
+    public static string? UnknownVariant(string? choice, Dictionary<string, double>? probabilities, Scenario scenario)
+    {
+        var known = new HashSet<string>(scenario.Situation.Options.Select(o => o.Key), StringComparer.Ordinal);
+        if (string.IsNullOrEmpty(choice))
+        {
+            return "Jev вернул пустой choice.";
+        }
+
+        if (!known.Contains(choice))
+        {
+            return $"Jev выбрал вариант вне списка: {choice}.";
+        }
+
+        var key = probabilities?.Keys.FirstOrDefault(k => !known.Contains(k));
+        return key is null ? null : $"В распределении вероятность варианта вне списка: {key}.";
     }
 
     private static JsonObject Answer(JsonObject answers, string key, string type)
