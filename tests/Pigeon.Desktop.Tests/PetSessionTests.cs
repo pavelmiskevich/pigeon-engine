@@ -34,6 +34,35 @@ public sealed class PetSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task Rename_PreservesIdentityAndRejectsInvalidInput()
+    {
+        var first = await Open();
+        var original = first.Identity;
+        Assert.Throws<ArgumentException>(() => first.Rename("  "));
+        Assert.Throws<ArgumentException>(() => first.Rename(new string('а', PetIdentity.MaxNameLength + 1)));
+        Assert.Equal(original, first.Identity);
+        first.Rename("  Сизый  ");
+        await first.CloseAsync(saveFinal: true);
+
+        var second = await Open();
+        Assert.Equal(original with { Name = "Сизый" }, second.Identity);
+        await second.CloseAsync(saveFinal: false);
+    }
+
+    [Fact]
+    public async Task RenamePet_ThrowsWhenStoredNameChangedConcurrently()
+    {
+        var session = await Open();
+        var original = session.Identity;
+        var databasePath = session.DatabasePath;
+        await session.CloseAsync(saveFinal: false);
+
+        var store = await SqlitePetStore.OpenAsync(databasePath, TestContext.Current.CancellationToken);
+        _ = store.RenamePet(original, "Другое");
+        Assert.Throws<InvalidOperationException>(() => store.RenamePet(original, "Конфликт"));
+    }
+
+    [Fact]
     public async Task FirstStart_BirthsAPet_AndTheNextStartFindsIt()
     {
         var first = await Open();

@@ -35,6 +35,12 @@ internal sealed class QuietMode
         return Settle(now);
     }
 
+    public bool Hide(TimeSpan now)
+    {
+        _manualUntil = TimeSpan.MaxValue;
+        return Settle(now);
+    }
+
     /// <summary>Очередной опрос: идёт ли полноэкранное приложение и не истёк ли срок ручной тишины.</summary>
     public bool Update(TimeSpan now, bool fullscreen)
     {

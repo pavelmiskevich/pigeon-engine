@@ -17,6 +17,21 @@ internal sealed class PigeonRenderer(OverlayWindow pigeon, OverlayWindow shadow)
     private readonly CachedSurface _shadow = new(shadow);
     private (double Scale, double Height, bool FacingLeft)? _shadowDrawn;
 
+    public static byte[] Icon(SpriteSheet sheet)
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(32, 32));
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        var source = sheet.Frames[0].Source;
+        var scale = 32f / Math.Max(source.Width, source.Height);
+        var x = (32 - (source.Width * scale)) / 2;
+        var y = (32 - (source.Height * scale)) / 2;
+        canvas.DrawImage(sheet.Image, source, new SKRect(x, y, 32 - x, 32 - y), new SKSamplingOptions(SKFilterMode.Linear));
+        using var image = surface.Snapshot();
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
     public bool Draw(SpriteSheet sheet, int index, StageFrame frame, out int errorCode)
     {
         var layout = PigeonPainter.PigeonLayout(sheet.Metrics, frame.Scale, frame.FacingLeft);

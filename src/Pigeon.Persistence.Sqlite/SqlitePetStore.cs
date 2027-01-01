@@ -427,6 +427,27 @@ public sealed class SqlitePetStore : IPetStore, IWriterStore
         insert.ExecuteNonQuery();
     }
 
+    /// <summary>Меняет только имя. Конкурирующее переименование не затирается.</summary>
+    public PetIdentity RenamePet(PetIdentity current, string name)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(name);
+        var changed = current with { Name = name.Trim() };
+        changed.Validate();
+        using var connection = SqliteConnections.Open(_databasePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE pets SET name = $new WHERE id = $id AND name = $old;";
+        command.Parameters.AddWithValue("$new", changed.Name);
+        command.Parameters.AddWithValue("$id", current.Id.ToString());
+        command.Parameters.AddWithValue("$old", current.Name);
+        if (command.ExecuteNonQuery() != 1)
+        {
+            throw new InvalidOperationException("Карточка голубя была изменена.");
+        }
+
+        return changed;
+    }
+
     /// <summary>Питомцы в базе от старшего к младшему.</summary>
     public ValueTask<IReadOnlyList<PetIdentity>> LoadPetsAsync(CancellationToken cancellationToken)
     {
