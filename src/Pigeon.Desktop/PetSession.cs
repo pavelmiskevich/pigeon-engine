@@ -37,7 +37,7 @@ internal sealed class PetSession
     public const string BackupsName = "backups";
 
     /// <summary>Имя, пока выбора имени нет: <see cref="PetIdentity"/> требует непустое.</summary>
-    public const string DefaultName = "Голубь";
+    public static string DefaultName => Ui.Text("Pet");
 
     private readonly SqlitePetStore _store;
     private readonly BackgroundPetWriter _writer;

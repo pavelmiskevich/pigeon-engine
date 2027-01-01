@@ -81,8 +81,9 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         using var shadow = new OverlayWindow("PigeonShadow", clickThrough: true);
         using var pigeon = new OverlayWindow("PigeonOverlay", clickThrough: false, handCursor: true);
         using var keeper = new TopmostKeeper(shadow.Handle, pigeon.Handle);
-        using var tray = measurement is null ? new TrayIcon(pigeon, $"Голубь · {world.Level}", PigeonRenderer.Icon(sprites.Get("idle", 1, clock.Elapsed))) : null;
+        using var tray = measurement is null ? new TrayIcon(pigeon, Ui.Format("Tray", world.Level), PigeonRenderer.Icon(sprites.Get("idle", 1, clock.Elapsed))) : null;
         using var controls = new DesktopControls(session, log, simulationClock);
+        var english = Ui.English;
         var pointer = new Queue<PointerEventArgs>();
         pigeon.Pointer += (_, e) => pointer.Enqueue(e);
         using var renderer = new PigeonRenderer(pigeon, shadow);
@@ -140,13 +141,13 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         {
             MenuItem?[] items =
             [
-                new MenuItem(MenuVisibility, quiet.IsQuiet ? "Показать голубя" : "Спрятать голубя",
+                new MenuItem(MenuVisibility, quiet.IsQuiet ? Ui.Text("Show") : Ui.Text("Hide"),
                     tray is { Available: true } && quiet.Reason != QuietReason.Fullscreen),
-                new MenuItem(MenuQuietHour, "Тихо на час"),
-                new MenuItem(MenuQuietMorning, "Тихо до утра"),
+                new MenuItem(MenuQuietHour, Ui.Text("QuietHour")),
+                new MenuItem(MenuQuietMorning, Ui.Text("QuietMorning")),
                 null,
-                new MenuItem(MenuSettings, "Настройки…"),
-                new MenuItem(MenuQuit, "Выход"),
+                new MenuItem(MenuSettings, Ui.Text("OpenSettings")),
+                new MenuItem(MenuQuit, Ui.Text("Quit")),
             ];
             switch (PopupMenu.Show(pigeon.Handle, x, y, items))
             {
@@ -190,7 +191,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var faults = new FaultBoundary(log);
 
         log.Info($"Мир: уровень {world.Level}, мониторов {world.Topology.Monitors.Count}.");
-        Console.WriteLine($"Голубь на мониторе {world.PigeonMonitor}, уровень {world.Level}. Меню — правый клик по голубю.");
+        Console.WriteLine(Ui.Format("Ready", world.PigeonMonitor, world.Level));
 
         while (MessageLoop.Pump())
         {
@@ -199,6 +200,12 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 if (controls.Poll() is { } duration)
                 {
                     SetQuiet(duration);
+                }
+
+                if (english != Ui.English)
+                {
+                    english = Ui.English;
+                    tray?.ChangeCaption(Ui.Format("Tray", world.Level));
                 }
 
                 if (tray?.TakeRequest() == true && CursorPosition.Read() is { } at && !Menu(at.X, at.Y))
