@@ -176,13 +176,15 @@ public sealed class DesktopLocomotion
         }
 
         var (bodyX, bodyY) = (x + _grip.X, y + _grip.Y);
+        var monitor = _world.MonitorAt(bodyX, bodyY - 1)?.Key;
+        var groundY = (monitor is { } key ? _world.SurfaceBelow(bodyX, bodyY, key) : _world.SurfaceBelow(bodyX, bodyY))?.Y ?? Body.GroundY;
         Body = Body with
         {
             FacingLeft = bodyX < Body.X || (bodyX == Body.X && Body.FacingLeft),
             X = bodyX,
             Y = bodyY,
-            GroundY = _world.SurfaceBelow(bodyX, bodyY)?.Y ?? Body.GroundY,
-            Monitor = _world.MonitorAt(bodyX, bodyY - 1)?.Key ?? Body.Monitor,
+            GroundY = groundY,
+            Monitor = monitor ?? Body.Monitor,
         };
     }
 
@@ -657,11 +659,16 @@ public sealed class DesktopLocomotion
         }
     }
 
-    /// <summary>Куда голубю опуститься: поверхность под собой, иначе — стол своего монитора; null — прятаться.</summary>
+    /// <summary>Куда голубю опуститься: поверхность под собой на своём мониторе, иначе — стол своего монитора; null — прятаться.</summary>
     private Surface? LandingBelow()
     {
-        var monitor = _world.MonitorAt(Body.X, Body.Y - 1)?.Key ?? Body.Monitor ?? _world.PigeonMonitor;
-        return _world.SurfaceBelow(Body.X, Body.Y) ?? (monitor is { } key ? _world.HomeSurface(key) : null);
+        if (_world.MonitorAt(Body.X, Body.Y - 1) is { } under)
+        {
+            return _world.SurfaceBelow(Body.X, Body.Y, under.Key) ?? _world.HomeSurface(under.Key);
+        }
+
+        var fallbackMonitor = Body.Monitor ?? _world.PigeonMonitor;
+        return _world.SurfaceBelow(Body.X, Body.Y) ?? (fallbackMonitor is { } key ? _world.HomeSurface(key) : null);
     }
 
     /// <summary>

@@ -205,6 +205,10 @@ public sealed class DesktopWorld : IAffordanceSource
     public Surface? SurfaceBelow(double x, double y) =>
         Surfaces.Where(s => x >= s.Left && x < s.Right && s.Y >= y - 0.5).OrderBy(s => s.Y).FirstOrDefault();
 
+    /// <summary>Ближайшая поверхность под точкой в пределах указанного монитора (#106).</summary>
+    public Surface? SurfaceBelow(double x, double y, MonitorKey monitor) =>
+        Surfaces.Where(s => s.Monitor == monitor && x >= s.Left && x < s.Right && s.Y >= y - 0.5).OrderBy(s => s.Y).FirstOrDefault();
+
     /// <summary>Идентификатор affordance из ключа места: стабилен, пока жив объект, и между запусками.</summary>
     public static AffordanceId IdOf(PlaceKey place) => new(unchecked((long)StableHasher.HashString(place.Value)));
 

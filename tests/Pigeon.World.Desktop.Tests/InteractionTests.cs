@@ -273,6 +273,75 @@ public sealed class InteractionTests
     }
 
     [Fact]
+    public void DroppingBelowTaskbarWithMonitorUnderneath_LandsOnUpperMonitor()
+    {
+        var topology = new DesktopTopology(
+            [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen(x: 0, y: 1600)],
+            [FakeDesktop.LaptopTaskbar],
+            TaskbarsKnown: true);
+        var (world, locomotion) = Create(topology);
+        var run = new Run(locomotion);
+        run.For(Frame);
+
+        locomotion.PickUp(locomotion.Body.X, locomotion.Body.Y - 30, run.Now);
+        locomotion.Carry(1000, 1540);
+        Assert.Equal(1570, locomotion.Body.Y);
+        Assert.Equal(FakeDesktop.Laptop, locomotion.Body.Monitor);
+
+        locomotion.Drop(run.Now);
+        run.For(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(FakeDesktop.Laptop, world.PigeonMonitor);
+        Assert.Equal(FakeDesktop.Laptop, locomotion.Body.Monitor);
+        Assert.Equal(1516, locomotion.Body.Y);
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+    }
+
+    [Fact]
+    public void DroppingOnLowerMonitor_LandsOnLowerMonitor()
+    {
+        var topology = new DesktopTopology(
+            [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen(x: 0, y: 1600)],
+            [FakeDesktop.LaptopTaskbar],
+            TaskbarsKnown: true);
+        var (world, locomotion) = Create(topology);
+        var run = new Run(locomotion);
+        run.For(Frame);
+
+        locomotion.PickUp(locomotion.Body.X, locomotion.Body.Y - 30, run.Now);
+        locomotion.Carry(1000, 1800);
+        locomotion.Drop(run.Now);
+        run.For(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(FakeDesktop.External, world.PigeonMonitor);
+        Assert.Equal(FakeDesktop.External, locomotion.Body.Monitor);
+        Assert.Equal(2680, locomotion.Body.Y);
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+    }
+
+    [Fact]
+    public void DroppingInVerticalGapBetweenMonitors_LandsOnSurfaceBelow()
+    {
+        var topology = new DesktopTopology(
+            [FakeDesktop.LaptopScreen(), FakeDesktop.ExternalScreen(x: 0, y: 1700)],
+            [FakeDesktop.LaptopTaskbar],
+            TaskbarsKnown: true);
+        var (world, locomotion) = Create(topology);
+        var run = new Run(locomotion);
+        run.For(Frame);
+
+        locomotion.PickUp(locomotion.Body.X, locomotion.Body.Y - 30, run.Now);
+        locomotion.Carry(1000, 1620); // стопы в (1000, 1650) — в зазоре 1600..1700
+        locomotion.Drop(run.Now);
+        run.For(TimeSpan.FromSeconds(6));
+
+        Assert.Equal(FakeDesktop.External, world.PigeonMonitor);
+        Assert.Equal(FakeDesktop.External, locomotion.Body.Monitor);
+        Assert.Equal(2780, locomotion.Body.Y);
+        Assert.Equal(Gait.Stand, locomotion.Body.Gait);
+    }
+
+    [Fact]
     public void Poke_MakesAStandingPigeonHopAndCarryOn()
     {
         var (_, locomotion) = Create(FakeDesktop.LaptopOnly());
