@@ -367,13 +367,7 @@ public sealed class PigeonSimulation
     /// <summary>Подаёт вход; он будет применён в начале ближайшего тика.</summary>
     public void Submit(InputEvent inputEvent)
     {
-        ArgumentNullException.ThrowIfNull(inputEvent);
-        // Новые входы и их обработчики объявляются вместе в сборке симуляции.
-        if (inputEvent.GetType().Assembly != typeof(InputEvent).Assembly ||
-            (inputEvent is FootingLost lost && !Enum.IsDefined(lost.Reason)))
-        {
-            throw new ArgumentException("Неизвестный вход симуляции или причина потери опоры.", nameof(inputEvent));
-        }
+        ValidateInput(inputEvent, nameof(inputEvent));
 
         var next = new JournalEntry(Tick + 1, inputEvent);
         if (_scheduledThrough <= next.Tick)
@@ -398,8 +392,30 @@ public sealed class PigeonSimulation
         }
     }
 
+    private static void ValidateInput(InputEvent inputEvent, string paramName)
+    {
+        ArgumentNullException.ThrowIfNull(inputEvent, paramName);
+
+        var valid = inputEvent switch
+        {
+            UserPoked or UserPetted or UserPickedUp or UserDropped or CursorApproached
+                or AbsenceEnded or AffordancesObserved or QuietChanged => true,
+            FootingLost lost => Enum.IsDefined(lost.Reason),
+            ActionFinished finished => Enum.IsDefined(finished.Intent)
+                && Enum.IsDefined(finished.Outcome)
+                && (finished.Failure is null || Enum.IsDefined(finished.Failure.Value)),
+            _ => false,
+        };
+
+        if (!valid)
+        {
+            throw new ArgumentException($"Неподдерживаемый или некорректный вход симуляции: {inputEvent.GetType().Name}.", paramName);
+        }
+    }
+
     private void Schedule(JournalEntry entry)
     {
+        ValidateInput(entry.Event, nameof(entry));
         _pending.Enqueue(entry);
         _scheduledThrough = entry.Tick;
     }

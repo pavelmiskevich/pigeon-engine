@@ -21,12 +21,15 @@ public sealed class OverlayWindow : IDisposable
 {
     private const uint WsPopup = 0x80000000;
     private const uint WmDestroy = 0x0002;
+    private const uint WmSettingChange = 0x001A;
     private const uint WmMouseActivate = 0x0021;
+    private const uint WmDisplayChange = 0x007E;
     private const uint WmMouseMove = 0x0200;
     private const uint WmLButtonDown = 0x0201;
     private const uint WmLButtonUp = 0x0202;
     private const uint WmRButtonUp = 0x0205;
     private const uint WmCaptureChanged = 0x0215;
+    private const uint WmDpiChanged = 0x02E0;
     private const int MaNoActivate = 3;
     private const int SwShowNoActivate = 4;
     private const uint UlwAlpha = 2;
@@ -244,7 +247,7 @@ public sealed class OverlayWindow : IDisposable
         {
             case WmMouseActivate:
                 return MaNoActivate;
-            case 0x007E or 0x02E0 or 0x001A: // WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE
+            case WmDisplayChange or WmDpiChanged or WmSettingChange:
                 if (Windows.TryGetValue(window, out var changed))
                 {
                     changed._displayChanged = true;

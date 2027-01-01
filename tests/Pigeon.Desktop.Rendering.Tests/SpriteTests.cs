@@ -13,6 +13,8 @@ public sealed class SpriteTests : IDisposable
     [InlineData("frames")]
     [InlineData("duration")]
     [InlineData("stride")]
+    [InlineData("scale")]
+    [InlineData("frameWidth")]
     public void InvalidPlaybackData_IsRejectedAtLoad(string field)
     {
         var path = Path.Combine(_sheets.Directory, "idle@1x.json");
@@ -28,11 +30,57 @@ public sealed class SpriteTests : IDisposable
             case "stride":
                 data["meta"]!["pigeon"]!["stride"] = 0;
                 break;
+            case "scale":
+                data["meta"]!["scale"] = "0";
+                break;
+            case "frameWidth":
+                data["meta"]!["pigeon"]!["logicalFrame"]!["w"] = 0;
+                break;
         }
 
         File.WriteAllText(path, data.ToJsonString());
         var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
         Assert.Contains(path, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrepareFlight_FromFlySkipsTakeoff_AndReleaseUnusedCountsPendingEntries()
+    {
+        using var library = new SpriteLibrary(_sheets.Directory);
+        foreach (var clip in new[] { "fly", "land" })
+        {
+            var path = Path.Combine(_sheets.Directory, $"{clip}@1x.json");
+            if (!File.Exists(path))
+            {
+                File.Copy(Path.Combine(_sheets.Directory, "idle@1x.json"), path);
+            }
+        }
+
+        // takeoff@1x намеренно отсутствует: из фазы fly он не должен запрашиваться.
+        library.PrepareFlight(1, TimeSpan.Zero, "fly");
+        Assert.Equal(2, library.ReleaseUnused(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public void Dispose_WaitsForInFlightLoadsAndAllowsDeletingDirectory()
+    {
+        using var temp = new TestSheets();
+        foreach (var clip in new[] { "takeoff", "fly", "land" })
+        {
+            var path = Path.Combine(temp.Directory, $"{clip}@1x.json");
+            if (!File.Exists(path))
+            {
+                File.Copy(Path.Combine(temp.Directory, "idle@1x.json"), path);
+            }
+        }
+
+        using (var library = new SpriteLibrary(temp.Directory))
+        {
+            library.PrepareFlight(1, TimeSpan.Zero);
+        }
+
+        Directory.Delete(temp.Directory, recursive: true);
+        Assert.False(Directory.Exists(temp.Directory));
     }
 
     [Fact]

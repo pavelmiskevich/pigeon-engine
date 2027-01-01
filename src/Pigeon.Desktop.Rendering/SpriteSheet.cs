@@ -59,6 +59,10 @@ public sealed class SpriteSheet : IDisposable
         var root = JsonNode.Parse(File.ReadAllText(jsonPath)) ?? throw new InvalidDataException($"Пустой лист: {jsonPath}.");
         var meta = root["meta"] ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.");
         var scale = int.Parse((string?)meta["scale"] ?? "1", CultureInfo.InvariantCulture);
+        if (scale <= 0)
+        {
+            throw new InvalidDataException($"В листе {jsonPath} нужен положительный масштаб.");
+        }
 
         var frames = (root["frames"]?.AsArray() ?? throw new InvalidDataException($"В листе {jsonPath} нет кадров."))
             .Select(f => new SpriteFrame(
@@ -72,9 +76,11 @@ public sealed class SpriteSheet : IDisposable
 
         var metrics = ParseMetrics(meta["pigeon"] ?? throw new InvalidDataException($"В листе {jsonPath} нет meta.pigeon."), scale);
         if (frames.Count == 0 || frames.Any(frame => frame.DurationMs <= 0) ||
-            !float.IsFinite(metrics.Stride) || metrics.Stride <= 0)
+            !float.IsFinite(metrics.Stride) || metrics.Stride <= 0 ||
+            !float.IsFinite(metrics.Frame.Width) || metrics.Frame.Width <= 0 ||
+            !float.IsFinite(metrics.Frame.Height) || metrics.Frame.Height <= 0)
         {
-            throw new InvalidDataException($"В листе {jsonPath} нужны кадры с положительной длительностью и положительный шаг.");
+            throw new InvalidDataException($"В листе {jsonPath} нужны кадры с положительной длительностью, положительный размер кадра и положительный шаг.");
         }
 
         var image = Path.Combine(Path.GetDirectoryName(jsonPath) ?? ".", (string)meta["image"]!);
@@ -108,6 +114,10 @@ public sealed class SpriteSheet : IDisposable
 /// </summary>
 public sealed class SpriteLibrary : IDisposable
 {
+    private static readonly string[] FlightClips = ["takeoff", "fly", "land"];
+    private static readonly string[] InFlightClips = ["fly", "land"];
+    private static readonly string[] LandingClips = ["land"];
+
     private readonly string _directory;
     private readonly Dictionary<(string Clip, int Scale), (Task<SpriteSheet> Work, TimeSpan Started)> _loading = [];
     private readonly Dictionary<(string Clip, int Scale), (SpriteSheet Sheet, TimeSpan LastUsed)> _loaded = [];
@@ -135,12 +145,21 @@ public sealed class SpriteLibrary : IDisposable
     /// </summary>
     public static int BucketFor(double displayScale) => displayScale <= 1.0 ? 1 : displayScale <= 2.0 ? 2 : 3;
 
+    public static bool IsFlightClip(string clip) => clip is "takeoff" or "fly" or "land";
+
     /// <summary>Начинает декодирование в фоне. Словари обновляет только поток окна.</summary>
-    public void PrepareFlight(int scale, TimeSpan now)
+    public void PrepareFlight(int scale, TimeSpan now, string? fromClip = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(scale, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(scale, 3);
-        foreach (var clip in FlightClips)
+        var clips = fromClip switch
+        {
+            "fly" => InFlightClips,
+            "land" => LandingClips,
+            _ => FlightClips,
+        };
+
+        foreach (var clip in clips)
         {
             var key = (clip, scale);
             if (!_loaded.ContainsKey(key) && !_loading.ContainsKey(key))
@@ -150,8 +169,6 @@ public sealed class SpriteLibrary : IDisposable
             }
         }
     }
-
-    private static readonly string[] FlightClips = ["takeoff", "fly", "land"];
 
     public bool IsPending(string clip, int scale) =>
         _loading.TryGetValue((clip, scale), out var item) && !item.Work.IsCompleted;
@@ -175,7 +192,8 @@ public sealed class SpriteLibrary : IDisposable
     /// <summary>Выгружает листы, которые не запрашивались дольше <paramref name="idle"/>.</summary>
     public int ReleaseUnused(TimeSpan now, TimeSpan idle)
     {
-        foreach (var key in _loading.Where(p => now - p.Value.Started > idle).Select(p => p.Key).ToArray())
+        var staleLoading = _loading.Where(p => now - p.Value.Started > idle).Select(p => p.Key).ToList();
+        foreach (var key in staleLoading)
         {
             _ = ReleaseAfterLoad(_loading[key].Work);
             _loading.Remove(key);
@@ -188,14 +206,21 @@ public sealed class SpriteLibrary : IDisposable
             _loaded.Remove(key);
         }
 
-        return stale.Count;
+        return staleLoading.Count + stale.Count;
     }
 
     public void Dispose()
     {
         foreach (var item in _loading.Values)
         {
-            _ = ReleaseAfterLoad(item.Work);
+            try
+            {
+                item.Work.GetAwaiter().GetResult().Dispose();
+            }
+            catch (Exception) when (item.Work.IsFaulted || item.Work.IsCanceled)
+            {
+                // Отменённый или неудачный фоновый лист не должен ломать освобождение библиотеки.
+            }
         }
 
         _loading.Clear();
