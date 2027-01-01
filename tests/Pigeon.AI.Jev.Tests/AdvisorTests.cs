@@ -113,4 +113,81 @@ public sealed class AdvisorTests
             """ + distribution + "}}}");
         Assert.Equal(AdvisorReason.Invalid, JevAdvisor.Parse(doc.RootElement, 3, ["rest", "observe"]).Reason);
     }
+
+    [Fact]
+    public void Advice_AcceptsNonJevModelInCore_AndEnforcesValueEqualityAndSnapshotForChose()
+    {
+        var a1 = new Advice(1, AdvisorReason.Chose, "ollama/llama3:8b", 0, 0.8,
+            [new AdvisorVote(IntentKind.Rest, null, 1.0)], 1);
+        var a2 = new Advice(1, AdvisorReason.Chose, "ollama/llama3:8b", 0, 0.8,
+            [new AdvisorVote(IntentKind.Rest, null, 1.0)], 1);
+        Assert.Equal(a1, a2);
+        Assert.Equal(a1.GetHashCode(), a2.GetHashCode());
+
+        Assert.Throws<ArgumentException>(() => new Advice(1, AdvisorReason.Chose, null, 0, 0.8,
+            [new AdvisorVote(IntentKind.Rest, null, 1.0)], 1));
+
+        using var nonJevDoc = JsonDocument.Parse("""
+            {"model":"ollama/llama3:8b","answers":{"intent":{"type":"choice","choice":"rest",
+            "confidence":0.8,"probabilities":{"rest":1,"observe":0}}}}
+            """);
+        Assert.Equal(AdvisorReason.Invalid, JevAdvisor.Parse(nonJevDoc.RootElement, 1, ["rest", "observe"]).Reason);
+    }
+
+    [Fact]
+    public void AdviceEvaluate_RejectsUndefinedReason()
+    {
+        var result = Advice.Evaluate(Request, new AdvisorResult(5, (AdvisorReason)999), TimeSpan.Zero);
+        Assert.Equal(AdvisorReason.Invalid, result.Reason);
+    }
+
+    [Fact]
+    public async Task SimulatedAdvisor_RejectsNegativeAndNonFiniteUtilities()
+    {
+        var advisor = new SimulatedDecisionAdvisor();
+        var negative = Request with { Options = [new("a", IntentKind.Rest, null, -1), new("b", IntentKind.Observe, null, 2)] };
+        var infinite = Request with { Options = [new("a", IntentKind.Rest, null, double.PositiveInfinity), new("b", IntentKind.Observe, null, 1)] };
+
+        Assert.Equal(AdvisorReason.Invalid, (await advisor.AdviseAsync(negative, TestContext.Current.CancellationToken)).Reason);
+        Assert.Equal(AdvisorReason.Invalid, (await advisor.AdviseAsync(infinite, TestContext.Current.CancellationToken)).Reason);
+    }
+
+    [Fact]
+    public async Task AdvisorSession_GuardsNullRequestAndNullTransportResponse()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => AdvisorSession.AskAsync(new SimulatedDecisionAdvisor(), null!, cancellationToken: TestContext.Current.CancellationToken));
+
+        var nullTransport = new JevAdvisor((_, _) => Task.FromResult<JsonElement>(default));
+        Assert.Equal(AdvisorReason.Invalid, (await AdvisorSession.AskAsync(nullTransport, Request, consent: true, hasKey: true, TestContext.Current.CancellationToken)).Reason);
+    }
+
+    [Fact]
+    public async Task JevAdvisor_SerializesCamelCaseNeedsAndDistinctCriteriaForSameIntent()
+    {
+        string? captured = null;
+        var advisor = new JevAdvisor((payload, _) =>
+        {
+            captured = payload;
+            return Task.FromResult(JsonDocument.Parse("""
+                {"model":"typesafe/jev-1.14-20261014","answers":{"intent":{"type":"choice","choice":"explore_a",
+                "probabilities":{"explore_a":0.6,"explore_b":0.4},"confidence":0.6}}}
+                """).RootElement.Clone());
+        });
+
+        var req = new DecisionRequest(1, MoodLabel.Playful, new Needs(0.2, 0.7, 0.1),
+            [new("explore_a", IntentKind.Explore, new AffordanceId(101), 1),
+             new("explore_b", IntentKind.Explore, new AffordanceId(202), 2)]);
+
+        var result = await advisor.AdviseAsync(req, TestContext.Current.CancellationToken);
+        Assert.Equal(AdvisorReason.Chose, result.Reason);
+        Assert.NotNull(captured);
+        using var doc = JsonDocument.Parse(captured);
+        var needs = doc.RootElement.GetProperty("state").GetProperty("pigeon").GetProperty("needs");
+        Assert.Equal(0.7, needs.GetProperty("boredom").GetDouble());
+        Assert.Equal("Boredom", needs.GetProperty("dominant").GetString());
+        var criteria = doc.RootElement.GetProperty("questions").GetProperty("intent").GetProperty("criteria");
+        Assert.NotEqual(criteria.GetProperty("explore_a").GetString(), criteria.GetProperty("explore_b").GetString());
+        Assert.DoesNotContain("101", captured, StringComparison.Ordinal);
+        Assert.DoesNotContain("202", captured, StringComparison.Ordinal);
+    }
 }

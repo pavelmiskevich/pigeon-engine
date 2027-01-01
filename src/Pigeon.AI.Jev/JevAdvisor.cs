@@ -19,12 +19,23 @@ public sealed class JevAdvisor(Func<string, CancellationToken, Task<JsonElement>
         }
 
         var best = options.Max(o => o.Utility);
+        var intentCounts = options.GroupBy(o => o.Intent).ToDictionary(g => g.Key, g => g.Count());
         var payload = JsonSerializer.Serialize(new
         {
             model = Model,
             state = new
             {
-                pigeon = new { mood = request.Mood.ToString(), needs = request.Needs },
+                pigeon = new
+                {
+                    mood = request.Mood.ToString(),
+                    needs = new
+                    {
+                        fatigue = request.Needs.Fatigue,
+                        boredom = request.Needs.Boredom,
+                        attention = request.Needs.Attention,
+                        dominant = request.Needs.Dominant.ToString(),
+                    },
+                },
                 instinct = options.ToDictionary(o => o.Key, o => best > 0 ? o.Utility / best : 0),
             },
             questions = new
@@ -33,7 +44,7 @@ public sealed class JevAdvisor(Func<string, CancellationToken, Task<JsonElement>
                 {
                     type = "choice",
                     instructions = "Choose the next action for this pigeon.",
-                    criteria = options.ToDictionary(o => o.Key, o => o.Intent.ToString()),
+                    criteria = options.ToDictionary(o => o.Key, o => intentCounts[o.Intent] > 1 ? $"{o.Intent} ({o.Key})" : o.Intent.ToString()),
                 },
             },
         });
@@ -45,12 +56,18 @@ public sealed class JevAdvisor(Func<string, CancellationToken, Task<JsonElement>
     private static bool ValidKey(string key) =>
         key is { Length: > 0 and <= 64 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
+    private static bool ValidJevModel(string model) =>
+        model.Length == "typesafe/jev-1.14-20261014".Length &&
+        (model.StartsWith("typesafe/jev-1.14-", StringComparison.Ordinal) ||
+         model.StartsWith("typesafe/jev-1.13-", StringComparison.Ordinal)) &&
+        model[^8..].All(char.IsAsciiDigit);
+
     public static AdvisorResult Parse(JsonElement response, long version, IReadOnlyList<string> keys)
     {
         var invalid = new AdvisorResult(version, AdvisorReason.Invalid);
         if (response.ValueKind != JsonValueKind.Object || response.TryGetProperty("error", out _) ||
             !response.TryGetProperty("model", out var model) || model.ValueKind != JsonValueKind.String ||
-            model.GetString() is not { } snapshot || !Advice.ValidModel(snapshot) || snapshot == "Simulated" ||
+            model.GetString() is not { } snapshot || !ValidJevModel(snapshot) ||
             !response.TryGetProperty("answers", out var answers) || answers.ValueKind != JsonValueKind.Object ||
             !answers.TryGetProperty("intent", out var intent) || intent.ValueKind != JsonValueKind.Object ||
             !intent.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || !type.ValueEquals("choice") ||

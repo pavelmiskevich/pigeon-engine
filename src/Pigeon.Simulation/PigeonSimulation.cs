@@ -88,11 +88,13 @@ public sealed class PigeonSimulation
     private static readonly TimeSpan DwellInterval = TimeSpan.FromSeconds(60);
 
     private readonly long _dwellEveryTicks;
+    private readonly long _adviceLifetimeTicks;
 
     private IReadOnlyList<Affordance> _affordances;
     private IAffordanceSource? _world;
     private DecisionTrigger? _forcedTrigger;
     private Advice? _advice;
+    private long _adviceTick;
     private bool _quiet;
 
     /// <summary>
@@ -136,6 +138,7 @@ public sealed class PigeonSimulation
         _journalOffset = journalOffset;
         _stepSeconds = options.Step.Ticks / (double)TimeSpan.TicksPerSecond;
         _dwellEveryTicks = Math.Max(1, TicksOf(DwellInterval));
+        _adviceLifetimeTicks = Math.Max(1, TicksOf(Advice.Lifetime));
         Pigeon = pigeon;
         Tick = tick;
     }
@@ -230,6 +233,8 @@ public sealed class PigeonSimulation
             snapshot.JournalLength)
         {
             _quiet = snapshot.Quiet,
+            _advice = snapshot.PendingAdvice,
+            _adviceTick = snapshot.PendingAdvice is null ? 0 : snapshot.PendingAdviceTick,
         };
 
         foreach (var entry in snapshot.Pending)
@@ -254,7 +259,9 @@ public sealed class PigeonSimulation
             [.. _pending],
             _cooldowns.Snapshot(),
             _affordances,
-            _quiet);
+            _quiet,
+            _advice,
+            _advice is null ? 0 : _adviceTick);
 
     /// <summary>
     /// Забывает записи журнала до глобальной позиции <paramref name="position"/> (#50): хост
@@ -398,6 +405,25 @@ public sealed class PigeonSimulation
             hasher.Add("quiet");
         }
 
+        if (_advice is not null)
+        {
+            hasher.Add("advice");
+            hasher.Add(_adviceTick);
+            hasher.Add(_advice.ContextVersion);
+            hasher.Add((int)_advice.Reason);
+            hasher.Add(_advice.ModelSnapshot ?? string.Empty);
+            hasher.Add(_advice.Index);
+            hasher.Add(_advice.Confidence);
+            hasher.Add(_advice.Weight);
+            hasher.Add(_advice.Votes.Count);
+            foreach (var vote in _advice.Votes)
+            {
+                hasher.Add((int)vote.Intent);
+                hasher.Add(vote.Target?.Value ?? 0);
+                hasher.Add(vote.Probability);
+            }
+        }
+
         return hasher.Value;
     }
 
@@ -418,7 +444,11 @@ public sealed class PigeonSimulation
     private void ExecuteTick()
     {
         var tick = Tick + 1;
-        _advice = null;
+        if (_advice is not null && tick - _adviceTick > _adviceLifetimeTicks)
+        {
+            _advice = null;
+            _adviceTick = 0;
+        }
 
         while (_pending.TryPeek(out var entry) && entry.Tick <= tick)
         {
@@ -513,7 +543,10 @@ public sealed class PigeonSimulation
         }
 
         _cooldowns.Prune(tick);
-        var decision = _brain.Decide(Pigeon, _affordances, _cooldowns, tick, LifeSecondsAt(tick), trigger, _decisionRandom, _quiet, _advice);
+        var advice = _advice is not null && tick - _adviceTick <= _adviceLifetimeTicks ? _advice : null;
+        _advice = null;
+        _adviceTick = 0;
+        var decision = _brain.Decide(Pigeon, _affordances, _cooldowns, tick, LifeSecondsAt(tick), trigger, _decisionRandom, _quiet, advice);
         LastDecision = decision;
 
         if (decision.KeptCurrent)
@@ -726,9 +759,10 @@ public sealed class PigeonSimulation
                 Pigeon.SetMood(Pigeon.Mood.Nudge(StartleValence * fright, StartleArousal * fright));
                 Force(DecisionTrigger.Interrupted);
                 break;
-            // Ответ относится только к решению этого тика. Не прерывает намерение сам по себе.
+            // Совет хранится до ближайшего решения в пределах TTL и не прерывает намерение сам по себе.
             case AdviceReceived received:
                 _advice = received.Answer;
+                _adviceTick = tick;
                 break;
             case QuietChanged change:
                 if (change.Quiet == _quiet)

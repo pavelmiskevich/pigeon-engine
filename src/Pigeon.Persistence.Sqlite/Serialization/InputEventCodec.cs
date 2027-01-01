@@ -38,7 +38,7 @@ internal static class InputEventCodec
     public static EncodedInput Encode(InputEvent inputEvent) => inputEvent switch
     {
         Simulation.AdviceReceived received => new(AdviceReceived,
-            JsonSerializer.Serialize(received.Answer, PersistenceJsonContext.Default.Advice)),
+            JsonSerializer.Serialize(ToAdviceDto(received.Answer), PersistenceJsonContext.Default.AdviceDto)),
         Simulation.UserPoked => new(UserPoked, null),
         Simulation.UserPetted => new(UserPetted, null),
         Simulation.UserPickedUp => new(UserPickedUp, null),
@@ -55,9 +55,7 @@ internal static class InputEventCodec
 
     public static InputEvent Decode(string type, string? payload) => type switch
     {
-        AdviceReceived => new Simulation.AdviceReceived(
-            JsonSerializer.Deserialize(payload ?? "null", PersistenceJsonContext.Default.Advice)
-            ?? throw new InvalidDataException("Отсутствует ответ советника.")),
+        AdviceReceived => new Simulation.AdviceReceived(ParseAdvice(payload)),
         UserPoked => new Simulation.UserPoked(),
         UserPetted => new Simulation.UserPetted(),
         UserPickedUp => new Simulation.UserPickedUp(),
@@ -76,6 +74,49 @@ internal static class InputEventCodec
             payload ?? throw new InvalidDataException($"У входа «{type}» нет данных."))),
         _ => throw new InvalidDataException($"Неизвестный тип входа в хранилище: «{type}»."),
     };
+
+    internal static AdviceDto ToAdviceDto(AI.Advice advice) =>
+        new(
+            advice.ContextVersion,
+            (int)advice.Reason,
+            advice.ModelSnapshot,
+            advice.Index,
+            advice.Confidence,
+            [.. advice.Votes.Select(v => new AdvisorVoteDto((int)v.Intent, v.Target?.Value, v.Probability))],
+            advice.Weight);
+
+    internal static AI.Advice FromAdviceDto(AdviceDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        try
+        {
+            var votes = (dto.Votes ?? throw new InvalidDataException("Отсутствуют голоса советника."))
+                .Select(v => new AI.AdvisorVote(
+                    (Core.IntentKind)v.Intent,
+                    v.Target is { } target ? new Core.AffordanceId(target) : null,
+                    v.Probability))
+                .ToArray();
+            return new AI.Advice(dto.ContextVersion, (AI.AdvisorReason)dto.Reason, dto.ModelSnapshot, dto.Index, dto.Confidence, votes, dto.Weight);
+        }
+        catch (ArgumentException error)
+        {
+            throw new InvalidDataException("Повреждённый ответ советника в хранилище.", error);
+        }
+    }
+
+    private static AI.Advice ParseAdvice(string? payload)
+    {
+        try
+        {
+            var dto = JsonSerializer.Deserialize(payload ?? "null", PersistenceJsonContext.Default.AdviceDto)
+                ?? throw new InvalidDataException("Отсутствует ответ советника.");
+            return FromAdviceDto(dto);
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Повреждённый JSON ответа советника.", error);
+        }
+    }
 
     private static Simulation.ActionFinished ParseActionFinished(string type, string? payload)
     {

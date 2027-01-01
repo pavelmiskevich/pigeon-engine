@@ -29,7 +29,13 @@ public sealed class SimulatedDecisionAdvisor : IDecisionAdvisor
 
     public Task<AdvisorResult> AdviseAsync(DecisionRequest request, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        if (request.Options.Any(o => !double.IsFinite(o.Utility) || o.Utility < 0))
+        {
+            return Task.FromResult(new AdvisorResult(request.ContextVersion, AdvisorReason.Invalid));
+        }
+
         var total = request.Options.Sum(o => o.Utility);
         if (total <= 0)
         {
@@ -47,6 +53,9 @@ public readonly record struct AdvisorVote(IntentKind Intent, AffordanceId? Targe
 /// <summary>Проверенный ответ для журнала и воспроизведения. Внешнего текста здесь нет.</summary>
 public sealed record Advice
 {
+    /// <summary>Время жизни совета от момента поступления до тика решения (S0.10).</summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(5);
+
     public Advice(long contextVersion, AdvisorReason reason, string? modelSnapshot, int index, double confidence,
         IReadOnlyList<AdvisorVote> votes, int weight)
     {
@@ -57,7 +66,8 @@ public sealed record Advice
             copy.Any(v => !Enum.IsDefined(v.Intent) || !Unit(v.Probability)) ||
             copy.Select(v => (v.Intent, v.Target)).Distinct().Count() != copy.Length ||
             (copy.Length > 0 && (index < 0 || index >= copy.Length || Math.Abs(copy.Sum(v => v.Probability) - 1) > 0.000001)) ||
-            (copy.Length == 0 && (reason == AdvisorReason.Chose || index != -1)))
+            (copy.Length == 0 && (reason == AdvisorReason.Chose || index != -1)) ||
+            (reason == AdvisorReason.Chose && string.IsNullOrEmpty(modelSnapshot)))
         {
             throw new ArgumentException("Неверные данные совета.");
         }
@@ -79,22 +89,55 @@ public sealed record Advice
     public IReadOnlyList<AdvisorVote> Votes { get; }
     public int Weight { get; }
 
+    public bool Equals(Advice? other) =>
+        other is not null &&
+        ContextVersion == other.ContextVersion &&
+        Reason == other.Reason &&
+        string.Equals(ModelSnapshot, other.ModelSnapshot, StringComparison.Ordinal) &&
+        Index == other.Index &&
+        Confidence.Equals(other.Confidence) &&
+        Weight == other.Weight &&
+        Votes.SequenceEqual(other.Votes);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(ContextVersion);
+        hash.Add(Reason);
+        hash.Add(ModelSnapshot, StringComparer.Ordinal);
+        hash.Add(Index);
+        hash.Add(Confidence);
+        hash.Add(Weight);
+        foreach (var vote in Votes)
+        {
+            hash.Add(vote);
+        }
+
+        return hash.ToHashCode();
+    }
+
     private static bool Unit(double n) => double.IsFinite(n) && n is >= 0 and <= 1;
 
-    public static bool ValidModel(string? model) => model is null or "Simulated" ||
-        (model.Length == "typesafe/jev-1.14-20261014".Length &&
-        (model.StartsWith("typesafe/jev-1.14-", StringComparison.Ordinal) ||
-         model.StartsWith("typesafe/jev-1.13-", StringComparison.Ordinal)) &&
-        model[^8..].All(char.IsAsciiDigit));
+    /// <summary>Проверка безопасного идентификатора модели без привязки ядра к конкретному провайдеру.</summary>
+    public static bool ValidModel(string? model) =>
+        model is null || (model.Length is > 0 and <= 128 &&
+            model.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.' or ':'));
 
     public static Advice Evaluate(DecisionRequest request, AdvisorResult answer, TimeSpan age, int weight = 1, double threshold = 0)
     {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(answer);
         if (!Unit(threshold))
         {
             throw new ArgumentOutOfRangeException(nameof(threshold));
         }
 
         Advice Empty(AdvisorReason reason) => new(request.ContextVersion, reason, null, -1, 0, [], weight);
+        if (!Enum.IsDefined(answer.Reason))
+        {
+            return Empty(AdvisorReason.Invalid);
+        }
+
         if (answer.Reason != AdvisorReason.Chose)
         {
             return Empty(answer.Reason);
@@ -106,7 +149,7 @@ public sealed record Advice
             return Empty(AdvisorReason.Invalid);
         }
 
-        var reason = age < TimeSpan.Zero || age > TimeSpan.FromSeconds(5) ? AdvisorReason.Expired
+        var reason = age < TimeSpan.Zero || age > Lifetime ? AdvisorReason.Expired
             : answer.Confidence < threshold ? AdvisorReason.LowConfidence : AdvisorReason.Chose;
         var votes = request.Options.Select((o, i) => new AdvisorVote(o.Intent, o.Target, probabilities[i])).ToArray();
         try

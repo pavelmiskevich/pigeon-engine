@@ -1,3 +1,4 @@
+using Pigeon.AI;
 using Pigeon.Common.Randomness;
 using Pigeon.Core;
 using Pigeon.World.Abstractions;
@@ -31,7 +32,9 @@ public sealed record SimulationSnapshot(
     IReadOnlyList<JournalEntry> Pending,
     IReadOnlyList<KeyValuePair<IntentKind, long>> Cooldowns,
     IReadOnlyList<Affordance> Affordances,
-    bool Quiet = false)
+    bool Quiet = false,
+    Advice? PendingAdvice = null,
+    long PendingAdviceTick = 0)
 {
     /// <summary>
     /// 4 — память мест, хроника жизни, место цели и полное время отсутствия (#33); 3 — цель и план намерения, кулдауны и affordances мира (M1.2); 2 — личность, потребности
@@ -104,6 +107,11 @@ public sealed record SimulationSnapshot(
         if (Pending.Any(e => e.Tick <= Tick))
         {
             throw new ArgumentException("Неприменённый вход в снимке относится к уже выполненному тику.");
+        }
+
+        if (PendingAdvice is not null && (PendingAdviceTick <= 0 || PendingAdviceTick > Tick))
+        {
+            throw new ArgumentException("Тик ожидающего совета в снимке вне диапазона выполненных тиков.");
         }
     }
 }

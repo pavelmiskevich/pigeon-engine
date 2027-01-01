@@ -34,7 +34,20 @@ internal sealed record SnapshotDto(
     long? AbsenceSeconds = null,
     IReadOnlyList<PlaceMemoryDto>? Memory = null,
     IReadOnlyList<LifeEventDto>? LifeStory = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Quiet = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Quiet = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AdviceDto? PendingAdvice = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PendingAdviceTick = null);
+
+internal sealed record AdvisorVoteDto(int Intent, long? Target, double Probability);
+
+internal sealed record AdviceDto(
+    long ContextVersion,
+    int Reason,
+    string? ModelSnapshot,
+    int Index,
+    double Confidence,
+    IReadOnlyList<AdvisorVoteDto> Votes,
+    int Weight);
 
 /// <param name="Familiarity">Знакомство 0..1 на момент <paramref name="LastSeen"/> (секунда жизни голубя).</param>
 internal sealed record PlaceMemoryDto(string Place, double Familiarity, long LastSeen, int Visits, bool Territory);
@@ -99,7 +112,7 @@ internal sealed record ArchiveManifestDto(
 
 /// <summary>Сериализация через source generator: без рефлексии, совместимо с trimming и AOT.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(Pigeon.AI.Advice))]
+[JsonSerializable(typeof(AdviceDto))]
 [JsonSerializable(typeof(SnapshotDto))]
 [JsonSerializable(typeof(ArchiveManifestDto))]
 [JsonSerializable(typeof(IReadOnlyList<JournalEntryDto>))]
