@@ -106,5 +106,8 @@ public sealed record ActionFinished(IntentKind Intent, long IntentStartedTick, A
 /// </summary>
 public sealed record QuietChanged(bool Quiet) : InputEvent;
 
+/// <summary>Результат советника для конкретного шага выбора. Сырые ответы не сохраняются.</summary>
+public sealed record AdviceReceived(AI.Advice Answer) : InputEvent;
+
 /// <summary>Вход, применённый в конкретном тике.</summary>
 public readonly record struct JournalEntry(long Tick, InputEvent Event);

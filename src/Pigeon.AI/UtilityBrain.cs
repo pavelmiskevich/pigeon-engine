@@ -145,12 +145,14 @@ public sealed class UtilityBrain
         long lifeSeconds,
         DecisionTrigger trigger,
         IRandomSource random,
-        bool quiet = false)
+        bool quiet = false,
+        Advice? advice = null)
     {
         ArgumentNullException.ThrowIfNull(random);
 
         var keepable = trigger is DecisionTrigger.Periodic or DecisionTrigger.Interrupted;
         var options = Score(pigeon, affordances, cooldowns, tick, lifeSeconds, withMomentum: keepable, quiet);
+        options = advice?.Mix(options) ?? options;
         var pool = Pool(options);
 
         if (pool.Count == 0)

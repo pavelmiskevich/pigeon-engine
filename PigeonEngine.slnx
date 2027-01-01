@@ -6,6 +6,7 @@
     <Project Path="prototypes/Perch.Win32/Perch.Win32.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/Pigeon.AI.Jev/Pigeon.AI.Jev.csproj" />
     <Project Path="src/Pigeon.AI/Pigeon.AI.csproj" />
     <Project Path="src/Pigeon.Common/Pigeon.Common.csproj" />
     <Project Path="src/Pigeon.Core/Pigeon.Core.csproj" />
@@ -22,6 +23,7 @@
     <Project Path="src/Pigeon.World.Desktop/Pigeon.World.Desktop.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Pigeon.AI.Jev.Tests/Pigeon.AI.Jev.Tests.csproj" />
     <Project Path="tests/Pigeon.AI.Tests/Pigeon.AI.Tests.csproj" />
     <Project Path="tests/Pigeon.Architecture.Tests/Pigeon.Architecture.Tests.csproj" />
     <Project Path="tests/Pigeon.Common.Tests/Pigeon.Common.Tests.csproj" />

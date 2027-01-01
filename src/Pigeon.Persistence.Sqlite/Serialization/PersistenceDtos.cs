@@ -99,6 +99,7 @@ internal sealed record ArchiveManifestDto(
 
 /// <summary>Сериализация через source generator: без рефлексии, совместимо с trimming и AOT.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(Pigeon.AI.Advice))]
 [JsonSerializable(typeof(SnapshotDto))]
 [JsonSerializable(typeof(ArchiveManifestDto))]
 [JsonSerializable(typeof(IReadOnlyList<JournalEntryDto>))]

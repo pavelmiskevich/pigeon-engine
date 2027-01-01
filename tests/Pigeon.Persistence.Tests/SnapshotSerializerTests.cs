@@ -31,6 +31,23 @@ public sealed class SnapshotSerializerTests
         new(new AffordanceId(2), new PlaceKey("desktop/external"), AffordanceKind.TerritoryZone, 0.6, 0.1, TimeSpan.FromSeconds(30));
 
     [Fact]
+    public void AdvisorResponse_RoundTripsPendingAndReplaysWithoutProvider()
+    {
+        var sim = new PigeonSimulation(21, SimulationOptions.Desktop);
+        var answer = new AI.Advice(42, AI.AdvisorReason.Chose, "typesafe/jev-1.14-20261014", 0, 0.7,
+            [new AI.AdvisorVote(IntentKind.Rest, new AffordanceId(12), 1)], 1);
+        sim.Submit(new AdviceReceived(answer));
+        var restored = PigeonSimulation.Restore(SnapshotSerializer.Deserialize(SnapshotSerializer.Serialize(sim.CreateSnapshot())));
+        restored.RunTicks(100);
+        sim.RunTicks(100);
+
+        var recorded = Assert.IsType<AdviceReceived>(restored.Journal[0].Event).Answer;
+        Assert.Equal(answer.ModelSnapshot, recorded.ModelSnapshot);
+        Assert.Equal(answer.Votes.ToArray(), recorded.Votes.ToArray());
+        Assert.Equal(sim.ComputeStateHash(), restored.ComputeStateHash());
+    }
+
+    [Fact]
     public void Version4_RoundTripsMemoryAndLifeStory()
     {
         var original = LivedSnapshot();

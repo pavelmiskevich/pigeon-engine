@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Pigeon.Simulation;
 
 namespace Pigeon.Persistence.Sqlite.Serialization;
@@ -12,6 +13,7 @@ internal readonly record struct EncodedInput(string Type, string? Payload);
 /// </summary>
 internal static class InputEventCodec
 {
+    public const string AdviceReceived = "advice-received";
     public const string UserPoked = "user-poked";
     public const string UserPetted = "user-petted";
     public const string UserPickedUp = "user-picked-up";
@@ -35,6 +37,8 @@ internal static class InputEventCodec
 
     public static EncodedInput Encode(InputEvent inputEvent) => inputEvent switch
     {
+        Simulation.AdviceReceived received => new(AdviceReceived,
+            JsonSerializer.Serialize(received.Answer, PersistenceJsonContext.Default.Advice)),
         Simulation.UserPoked => new(UserPoked, null),
         Simulation.UserPetted => new(UserPetted, null),
         Simulation.UserPickedUp => new(UserPickedUp, null),
@@ -51,6 +55,9 @@ internal static class InputEventCodec
 
     public static InputEvent Decode(string type, string? payload) => type switch
     {
+        AdviceReceived => new Simulation.AdviceReceived(
+            JsonSerializer.Deserialize(payload ?? "null", PersistenceJsonContext.Default.Advice)
+            ?? throw new InvalidDataException("Отсутствует ответ советника.")),
         UserPoked => new Simulation.UserPoked(),
         UserPetted => new Simulation.UserPetted(),
         UserPickedUp => new Simulation.UserPickedUp(),

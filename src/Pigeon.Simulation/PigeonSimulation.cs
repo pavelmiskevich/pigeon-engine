@@ -92,6 +92,7 @@ public sealed class PigeonSimulation
     private IReadOnlyList<Affordance> _affordances;
     private IAffordanceSource? _world;
     private DecisionTrigger? _forcedTrigger;
+    private Advice? _advice;
     private bool _quiet;
 
     /// <summary>
@@ -417,6 +418,7 @@ public sealed class PigeonSimulation
     private void ExecuteTick()
     {
         var tick = Tick + 1;
+        _advice = null;
 
         while (_pending.TryPeek(out var entry) && entry.Tick <= tick)
         {
@@ -511,7 +513,7 @@ public sealed class PigeonSimulation
         }
 
         _cooldowns.Prune(tick);
-        var decision = _brain.Decide(Pigeon, _affordances, _cooldowns, tick, LifeSecondsAt(tick), trigger, _decisionRandom, _quiet);
+        var decision = _brain.Decide(Pigeon, _affordances, _cooldowns, tick, LifeSecondsAt(tick), trigger, _decisionRandom, _quiet, _advice);
         LastDecision = decision;
 
         if (decision.KeptCurrent)
@@ -723,6 +725,10 @@ public sealed class PigeonSimulation
                 var fright = Fright();
                 Pigeon.SetMood(Pigeon.Mood.Nudge(StartleValence * fright, StartleArousal * fright));
                 Force(DecisionTrigger.Interrupted);
+                break;
+            // Ответ относится только к решению этого тика. Не прерывает намерение сам по себе.
+            case AdviceReceived received:
+                _advice = received.Answer;
                 break;
             case QuietChanged change:
                 if (change.Quiet == _quiet)
