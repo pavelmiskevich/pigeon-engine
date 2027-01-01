@@ -104,7 +104,10 @@ ADR-0002) или ломаться на части платформ. Поэтом
   доступен без разрешений, но читается только при включённой capability `Window` (§14 ТЗ).
 - C14: `SHQueryUserNotificationState` (presentation, D3D fullscreen, busy) + сравнение
   геометрии окна переднего плана с монитором.
-- (13) C15: `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, начиная с Windows 10 2004.
+- (13) C15: `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, начиная с Windows 10 2004;
+  применяется по умолчанию к обоим окнам продукта (`OverlayWindow`: голубь и тень), при отказе
+  (сборки младше 10 2004 или без DWM) откатывается к `WDA_NONE` с записью в журнал хоста.
+  Включить показ в записях экрана можно флагом `--show-in-capture`.
 - C16/C17: `GetLastInputInfo`, `WM_POWERBROADCAST`, `WTSRegisterSessionNotification`.
 - (17) C20: окно по умолчанию принадлежит одному виртуальному столу; закрепление на всех —
   через недокументированный API. Проверить, как ведёт себя `WS_EX_TOOLWINDOW` + topmost.

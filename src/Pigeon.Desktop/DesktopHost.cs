@@ -32,7 +32,7 @@ internal sealed class StopwatchClock : IClock
 /// сразу выход: её состояние после упавшего тика не согласовано.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-internal sealed class DesktopHost(string spritesDirectory, Measurement? measurement, HostLog log, PetSession session)
+internal sealed class DesktopHost(string spritesDirectory, Measurement? measurement, HostLog log, PetSession session, bool showInScreenCapture = false)
 {
     private static readonly TimeSpan WorldRefresh = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan UnusedClip = TimeSpan.FromSeconds(30);
@@ -75,8 +75,17 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var locomotion = new DesktopLocomotion(world, new Pcg32(seed, 0x10C0), settings);
 
         using var sprites = new SpriteLibrary(spritesDirectory);
-        using var shadow = new OverlayWindow("PigeonShadow", clickThrough: true);
-        using var pigeon = new OverlayWindow("PigeonOverlay", clickThrough: false, handCursor: true);
+        using var shadow = new OverlayWindow("PigeonShadow", clickThrough: true, excludeFromCapture: !showInScreenCapture);
+        using var pigeon = new OverlayWindow("PigeonOverlay", clickThrough: false, handCursor: true, excludeFromCapture: !showInScreenCapture);
+        if (showInScreenCapture)
+        {
+            log.Info("Показ голубя в записях экрана включён (--show-in-capture).");
+        }
+        else if (!pigeon.IsExcludedFromCapture || !shadow.IsExcludedFromCapture)
+        {
+            var affinityError = !pigeon.IsExcludedFromCapture ? pigeon.LastCaptureExclusionError : shadow.LastCaptureExclusionError;
+            log.Warn($"Исключение из захвата экрана (C15) не применено (код Win32 {affinityError}): голубь виден на записи экрана.");
+        }
         using var keeper = new TopmostKeeper(shadow.Handle, pigeon.Handle);
         var pointer = new Queue<PointerEventArgs>();
         pigeon.Pointer += (_, e) => pointer.Enqueue(e);
@@ -134,6 +143,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var firstFrame = true;
 
         var faults = new FaultBoundary(log);
+        var presentFailures = new PresentFailureTracker(log);
 
         log.Info($"Мир: уровень {world.Level}, мониторов {world.Topology.Monitors.Count}.");
         Console.WriteLine($"Голубь на мониторе {world.PigeonMonitor}, уровень {world.Level}. Меню — правый клик по голубю.");
@@ -184,7 +194,13 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                                 null,
                                 new MenuItem(MenuQuit, "Выход"),
                             ];
-                            switch (PopupMenu.Show(pigeon.Handle, input.X, input.Y, items))
+                            int? choice;
+                            using (keeper.Suspend())
+                            {
+                                choice = PopupMenu.Show(pigeon.Handle, input.X, input.Y, items);
+                            }
+
+                            switch (choice)
                             {
                                 case MenuQuietHour:
                                     if (quiet.QuietFor(QuietHour, clock.Elapsed))
@@ -301,14 +317,24 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     var due = schedule.Step((current, index), (shown, shownFrame), animating, clipNext, now);
                     if (due)
                     {
-                        renderer.Draw(sheet, index, current);
-                        shown = current;
-                        shownFrame = index;
-                        measurement?.OnFrame(now);
-                        if (firstFrame)
+                        if (renderer.Draw(sheet, index, current, out var presentError))
                         {
-                            firstFrame = false;
-                            measurement?.OnFirstFrame();
+                            presentFailures.OnSuccess();
+                            shown = current;
+                            shownFrame = index;
+                            measurement?.OnFrame(now);
+                            if (firstFrame)
+                            {
+                                firstFrame = false;
+                                measurement?.OnFirstFrame();
+                            }
+                        }
+                        else if (presentFailures.OnFailure(presentError))
+                        {
+                            pigeon.Hide();
+                            shadow.Hide();
+                            shown = null;
+                            shownFrame = -1;
                         }
                     }
                 }
@@ -337,7 +363,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 // месте и без кадра — спать до смены кадра или опроса экрана. Отдельно ради тика
                 // симуляции не просыпаемся: она досчитает пропущенные шаги при следующем пробуждении.
                 var pace = FramePacing.Next(
-                    hasFrame: frame is not null,
+                    hasFrame: frame is not null && !presentFailures.IsHidden,
                     animating,
                     schedule.NextChange,
                     nextRefresh: lastRefresh + WorldRefresh,
