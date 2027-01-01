@@ -79,6 +79,31 @@ public sealed class PetIdentityStorageTests
         Assert.Equal("0", TestDatabase.Query(db.Path, "SELECT COUNT(saved_at) FROM snapshots;"));
         Assert.Null(await store.GetLastSavedAtAsync(new PetId(Guid.Parse("6f1c2a5e-0b7d-4c1e-9a3b-2d4e6f8a0c11")), TestContext.Current.CancellationToken));
     }
+
+    [Fact]
+    public async Task LoadSnapshotPetIds_ReturnsDistinctPetsInFirstSnapshotOrder()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        Assert.Empty(await store.LoadSnapshotPetIdsAsync(TestContext.Current.CancellationToken));
+
+        var petA = new PetId(Guid.NewGuid());
+        var petB = new PetId(Guid.NewGuid());
+        var snapshot = TestDatabase.RunSimulation(seed: 11, ticks: 5).CreateSnapshot();
+
+        await store.SaveAsync(petA, snapshot, [], TestContext.Current.CancellationToken);
+        await store.SaveAsync(petB, snapshot, [], TestContext.Current.CancellationToken);
+        await store.SaveAsync(petA, snapshot, [], TestContext.Current.CancellationToken);
+
+        Assert.Equal([petA, petB], await store.LoadSnapshotPetIdsAsync(TestContext.Current.CancellationToken));
+
+        using var legacy = new TestDatabase();
+        TestDatabase.CreateFromFixture(legacy.Path, "schema-v1.sql");
+        var legacyStore = await SqlitePetStore.OpenAsync(legacy.Path, TestContext.Current.CancellationToken);
+        var fixturePet = new PetId(Guid.Parse("6f1c2a5e-0b7d-4c1e-9a3b-2d4e6f8a0c11"));
+
+        Assert.Equal([fixturePet], await legacyStore.LoadSnapshotPetIdsAsync(TestContext.Current.CancellationToken));
+    }
 }
 
 /// <summary>Настенные часы, которые идут только по команде теста.</summary>
