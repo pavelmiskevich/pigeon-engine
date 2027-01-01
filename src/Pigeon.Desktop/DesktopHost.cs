@@ -59,7 +59,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
     private const int MenuSettings = 4;
     private const int MenuVisibility = 5;
 
-    public int Run()
+    public int Run(bool firstRun = false)
     {
         MessageLoop.EnablePerMonitorDpi();
 
@@ -94,6 +94,12 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var pointer = new Queue<PointerEventArgs>();
         pigeon.Pointer += (_, e) => pointer.Enqueue(e);
         using var renderer = new PigeonRenderer(pigeon, shadow);
+
+        if (firstRun && measurement is null)
+        {
+            // Значение по умолчанию выключено. Закрытие окна без сохранения не меняет автозапуск.
+            controls.Show();
+        }
 
         // Курсор вдали от голубя — только при C7 (ТЗ §8.2); над голубем жесты работают всегда.
         var cursorKnown = probe.Checks.Any(c => c.Capability == Capability.GlobalCursor && c.IsUsable);

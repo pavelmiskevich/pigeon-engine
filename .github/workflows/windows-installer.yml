@@ -1,0 +1,45 @@
+name: Установщик Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Версия выпуска X.Y.Z
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/windows-installer.yml
+      - tools/ci/package-windows.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Собрать и проверить установщик
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $version = "0.0.$env:GITHUB_RUN_NUMBER"
+          }
+          ./tools/ci/package-windows.ps1 -Version $version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pigeon-windows-x64
+          path: artifacts/releases/
+          if-no-files-found: error

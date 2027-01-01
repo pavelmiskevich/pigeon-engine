@@ -26,6 +26,19 @@ if (!OperatingSystem.IsWindows())
     return 2;
 }
 
+// Быстрые вызовы установки и удаления завершаются до открытия базы, журнала и окон.
+var firstRun = false;
+Velopack.VelopackApp.Build()
+    .OnFirstRun(_ => firstRun = true)
+    .OnBeforeUninstallFastCallback(_ =>
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Startup.Change(false);
+        }
+    })
+    .Run();
+
 string? Option(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
 
 var showInCapture = Array.IndexOf(args, "--show-in-capture") >= 0;
@@ -75,7 +88,12 @@ catch (Exception error)
 var saveOnExit = true;
 try
 {
-    var code = new DesktopHost(sprites, measure is null ? null : new Measurement(measure), log, session, showInCapture).Run();
+    if (measure is null)
+    {
+        _ = Task.Run(() => ReleaseUpdates.CheckAsync(log));
+    }
+
+    var code = new DesktopHost(sprites, measure is null ? null : new Measurement(measure), log, session, showInCapture).Run(firstRun);
     log.Info($"Выход, код {code}.");
     return code;
 }
