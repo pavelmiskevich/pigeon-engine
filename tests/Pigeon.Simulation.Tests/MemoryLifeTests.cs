@@ -40,6 +40,80 @@ public sealed class MemoryLifeTests
     }
 
     [Fact]
+    public void CompletedRelocate_WhenTargetTerritoryDisappearsOnWorldObserve_DecidesWithCompletedTrigger()
+    {
+        var world = new SwitchableWorld(Taskbar, MonitorB);
+        var simulation = new PigeonSimulation(5, Options, behavior: OnlyRelocation());
+        simulation.AttachWorld(world);
+        simulation.RunTicks(1);
+        Assert.Equal(IntentKind.Relocate, simulation.Pigeon.Intent);
+        var started = simulation.Pigeon.IntentStartedTick;
+
+        // После перелёта мир убирает TerritoryZone целевого монитора до опроса мира в этом тике.
+        world.Set(Taskbar);
+        simulation.Submit(new ActionFinished(IntentKind.Relocate, started, ActionOutcome.Completed));
+        simulation.RunTicks(1);
+
+        Assert.Equal(Pigeon.AI.DecisionTrigger.Completed, simulation.LastDecision!.Trigger);
+        Assert.Equal(1, simulation.Pigeon.Memory.Entries.Single(e => e.Place == MonitorB.PlaceKey).Visits);
+
+        // Обратный порядок в одном тике: наблюдение без цели раньше отчёта о завершении.
+        var reverse = StartedOn(IntentKind.Relocate, "relocate", MonitorB, visitsTarget: true);
+        var reverseStarted = reverse.Pigeon.IntentStartedTick;
+        reverse.AttachWorld(null);
+        reverse.Submit(new AffordancesObserved([]));
+        reverse.Submit(new ActionFinished(IntentKind.Relocate, reverseStarted, ActionOutcome.Completed));
+        reverse.RunTicks(1);
+
+        Assert.Equal(Pigeon.AI.DecisionTrigger.Completed, reverse.LastDecision!.Trigger);
+        Assert.Equal(1, reverse.Pigeon.Memory.Entries.Single(e => e.Place == MonitorB.PlaceKey).Visits);
+    }
+
+    [Fact]
+    public void DuplicateActionFinishedInSameTick_IsIgnored()
+    {
+        // Два Completed подряд: визит засчитывается один раз.
+        var doubleCompleted = StartedOn(IntentKind.Explore, "explore", Taskbar, visitsTarget: true);
+        var initialVisits = doubleCompleted.Pigeon.Memory.Entries.Single(e => e.Place == Taskbar.PlaceKey).Visits;
+        var started = doubleCompleted.Pigeon.IntentStartedTick;
+        doubleCompleted.Submit(new ActionFinished(IntentKind.Explore, started, ActionOutcome.Completed));
+        doubleCompleted.Submit(new ActionFinished(IntentKind.Explore, started, ActionOutcome.Completed));
+        doubleCompleted.RunTicks(1);
+        Assert.Equal(initialVisits + 1, doubleCompleted.Pigeon.Memory.Entries.Single(e => e.Place == Taskbar.PlaceKey).Visits);
+
+        // Completed, затем Failed: побеждает первый отчёт (без FailureArousal, с визитом).
+        var completedFirst = StartedOn(IntentKind.Explore, "explore", Taskbar, visitsTarget: true);
+        var completedVisits = completedFirst.Pigeon.Memory.Entries.Single(e => e.Place == Taskbar.PlaceKey).Visits;
+        var completedArousal = completedFirst.Pigeon.Mood.Arousal;
+        var completedStarted = completedFirst.Pigeon.IntentStartedTick;
+        completedFirst.Submit(new ActionFinished(IntentKind.Explore, completedStarted, ActionOutcome.Completed));
+        completedFirst.Submit(new ActionFinished(IntentKind.Explore, completedStarted, ActionOutcome.Failed, ActionFailure.Unreachable));
+        completedFirst.RunTicks(1);
+        Assert.Equal(Pigeon.AI.DecisionTrigger.Completed, completedFirst.LastDecision!.Trigger);
+        Assert.Equal(completedVisits + 1, completedFirst.Pigeon.Memory.Entries.Single(e => e.Place == Taskbar.PlaceKey).Visits);
+        Assert.True(completedFirst.Pigeon.Mood.Arousal < completedArousal + 0.05);
+
+        // Failed, затем Completed: побеждает первый отчёт (без визита).
+        var failedFirst = StartedOn(IntentKind.Explore, "explore", Taskbar, visitsTarget: true);
+        var failedVisits = failedFirst.Pigeon.Memory.Entries.Single(e => e.Place == Taskbar.PlaceKey).Visits;
+        var failedStarted = failedFirst.Pigeon.IntentStartedTick;
+        failedFirst.Submit(new ActionFinished(IntentKind.Explore, failedStarted, ActionOutcome.Failed, ActionFailure.Unreachable));
+        failedFirst.Submit(new ActionFinished(IntentKind.Explore, failedStarted, ActionOutcome.Completed));
+        failedFirst.RunTicks(1);
+        Assert.Equal(Pigeon.AI.DecisionTrigger.Failed, failedFirst.LastDecision!.Trigger);
+        Assert.Equal(failedVisits, failedFirst.Pigeon.Memory.Entries.Single(e => e.Place == Taskbar.PlaceKey).Visits);
+    }
+
+    [Fact]
+    public void ActionFinished_RejectsInvalidEnumValuesAndNegativeStartedTick()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ActionFinished((IntentKind)99, 0, ActionOutcome.Completed));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ActionFinished(IntentKind.Explore, -1, ActionOutcome.Completed));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ActionFinished(IntentKind.Explore, 0, (ActionOutcome)99));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ActionFinished(IntentKind.Explore, 0, ActionOutcome.Failed, (ActionFailure)99));
+    }
+
+    [Fact]
     public void ReturnToTheBirthMonitor_IsNotAFirstVisit()
     {
         var monitorA = MonitorB with { Id = new AffordanceId(4), PlaceKey = new PlaceKey("desktop/A") };
@@ -296,5 +370,14 @@ public sealed class MemoryLifeTests
     private sealed class FixedWorld(params Affordance[] items) : IAffordanceSource
     {
         public IReadOnlyList<Affordance> Current() => items;
+    }
+
+    private sealed class SwitchableWorld(params Affordance[] initial) : IAffordanceSource
+    {
+        private IReadOnlyList<Affordance> _items = initial;
+
+        public void Set(params Affordance[] items) => _items = items;
+
+        public IReadOnlyList<Affordance> Current() => _items;
     }
 }
