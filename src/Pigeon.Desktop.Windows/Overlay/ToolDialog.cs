@@ -92,6 +92,9 @@ public sealed class ToolDialog : IDisposable
     public static Control Edit(short id, short x, short y, short width, string text) =>
         new(id, x, y, width, 15, text, ClassEdit, TabStop | EditStyle);
 
+    public static Control Report(short id, short x, short y, short width, short height) =>
+        new(id, x, y, width, height, "", 0x81, TabStop | 0xA00844); // рамка, перенос, прокрутка, только чтение
+
     public static Control Check(short id, short x, short y, short width, string text) =>
         new(id, x, y, width, 13, text, ClassButton, TabStop | AutoCheckBox);
 

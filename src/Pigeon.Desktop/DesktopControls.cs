@@ -54,7 +54,7 @@ internal static class Startup
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class DesktopControls(PetSession session, HostLog log) : IDisposable
+internal sealed class DesktopControls(PetSession session, HostLog log, SimulationClock clock) : IDisposable
 {
     private const short Name = 10;
     private const short Auto = 11;
@@ -63,9 +63,18 @@ internal sealed class DesktopControls(PetSession session, HostLog log) : IDispos
     private const short Hour = 14;
     private const short Morning = 15;
     private const short Resume = 16;
+    private const short Ok = 1;
+    private const short Cancel = 2;
+    private const short DevState = 10;
+    private const short DevScores = 11;
+    private const short Speed1 = 21;
+    private const short Speed2 = 22;
+    private const short Speed4 = 24;
     private ToolDialog? _settings;
     private ToolDialog? _developer;
     private bool _startupReadable;
+    private bool _scoresShown;
+    private Pigeon.AI.Decision? _decision;
     private long _lastTick = -1;
 
     public void Show()
@@ -100,8 +109,8 @@ internal sealed class DesktopControls(PetSession session, HostLog log) : IDispos
             Button(Resume, 166, 96, 72, "Отменить"),
             Label(-1, 10, 118, 228, 12, "Советники отключены"),
             Label(Error, 10, 132, 228, 22, ""),
-            Button(1, 88, 159, 72, "Сохранить"),
-            Button(2, 166, 159, 72, "Закрыть"));
+            Button(Ok, 88, 159, 72, "Сохранить"),
+            Button(Cancel, 166, 159, 72, "Закрыть"));
         _settings.Check(Developer, _developer is not null);
         if (_startupReadable)
         {
@@ -113,16 +122,24 @@ internal sealed class DesktopControls(PetSession session, HostLog log) : IDispos
 
     public TimeSpan? Poll()
     {
-        if (_developer?.TakeCommand() == 2)
+        if (_developer is { } panel)
         {
-            CloseDeveloper();
-            _settings?.Check(Developer, false);
-        }
+            var command = panel.TakeCommand();
+            if (command == Cancel)
+            {
+                CloseDeveloper();
+                _settings?.Check(Developer, false);
+            }
+            else
+            {
+                if (command is Speed1 or Speed2 or Speed4)
+                {
+                    clock.ChangeSpeed(command - (Speed1 - 1));
+                    _lastTick = -1;
+                }
 
-        if (_developer is not null && _lastTick != session.Simulation.Tick)
-        {
-            _lastTick = session.Simulation.Tick;
-            _developer.SetText(10, $"Тик {_lastTick} · {session.Simulation.Pigeon.Intent}");
+                RefreshDeveloper(panel);
+            }
         }
 
         switch (_settings?.TakeCommand())
@@ -133,10 +150,10 @@ internal sealed class DesktopControls(PetSession session, HostLog log) : IDispos
                 return QuietMode.UntilMorning(DateTime.Now);
             case Resume:
                 return TimeSpan.Zero;
-            case 1:
+            case Ok:
                 Save();
                 break;
-            case 2:
+            case Cancel:
                 CloseSettings();
                 break;
         }
@@ -174,8 +191,16 @@ internal sealed class DesktopControls(PetSession session, HostLog log) : IDispos
 
             if (dialog.Checked(Developer))
             {
-                _developer ??= new ToolDialog("Режим разработчика", 208, 60,
-                    Label(10, 10, 10, 188, 18, ""), Button(2, 126, 34, 72, "Закрыть"));
+                _developer ??= new ToolDialog("Режим разработчика", 370, 248,
+                    Label(DevState, 10, 10, 350, 47, ""),
+                    Label(-1, 10, 60, 350, 12, "Последнее решение · оценка и ведущие факторы · ● выбор"),
+                    Report(DevScores, 10, 75, 350, 132),
+                    Label(-1, 10, 225, 90, 13, "Время симуляции"),
+                    Button(Speed1, 105, 222, 46, "×1"),
+                    Button(Speed2, 157, 222, 46, "×2"),
+                    Button(Speed4, 209, 222, 46, "×4"),
+                    Button(Cancel, 288, 222, 72, "Закрыть"));
+                RefreshDeveloper(_developer);
                 _developer.Show();
             }
             else
@@ -192,8 +217,28 @@ internal sealed class DesktopControls(PetSession session, HostLog log) : IDispos
         }
     }
 
+    private void RefreshDeveloper(ToolDialog panel)
+    {
+        var simulation = session.Simulation;
+        if (_lastTick != simulation.Tick)
+        {
+            _lastTick = simulation.Tick;
+            panel.SetText(DevState, DeveloperReport.State(simulation, clock.Speed));
+        }
+
+        if (!_scoresShown || !ReferenceEquals(_decision, simulation.LastDecision))
+        {
+            _scoresShown = true;
+            _decision = simulation.LastDecision;
+            panel.SetText(DevScores, DeveloperReport.Scores(_decision));
+        }
+    }
+
     private void CloseDeveloper()
     {
+        clock.ChangeSpeed(1);
+        _scoresShown = false;
+        _decision = null;
         _developer?.Dispose();
         _developer = null;
         _lastTick = -1;

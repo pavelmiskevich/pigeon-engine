@@ -47,7 +47,11 @@ public sealed record ScoredOption(IntentKind Intent, AffordanceId? Target, doubl
 }
 
 /// <summary>Решение: выбранный вариант, оставлено ли текущее намерение и из чего выбирали.</summary>
-public sealed record Decision(ScoredOption Choice, bool KeptCurrent, DecisionTrigger Trigger, IReadOnlyList<ScoredOption> Pool);
+public sealed record Decision(ScoredOption Choice, bool KeptCurrent, DecisionTrigger Trigger, IReadOnlyList<ScoredOption> Pool)
+{
+    /// <summary>Оценки до отбора лучших. Повторно опрашивать мир или запускать выбор для окна не нужно.</summary>
+    public IReadOnlyList<ScoredOption> Scores { get; init; } = Pool;
+}
 
 /// <summary>
 /// Utility AI режима Autonomous (ТЗ §9.2, ADR-0015): оценивает намерения из каталога вместе с
@@ -161,7 +165,7 @@ public sealed class UtilityBrain
             // неудачи то же намерение — новая попытка, а не продолжение (#92, ревью).
             var idle = new ScoredOption(quiet ? IntentKind.Rest : IntentKind.Wander, null, 0.0, []);
             var holding = keepable && pigeon.Intent == idle.Intent && pigeon.IntentTarget is null && tick < pigeon.IntentEndsTick;
-            return new Decision(idle, KeptCurrent: holding, trigger, []);
+            return new Decision(idle, KeptCurrent: holding, trigger, []) { Scores = options };
         }
 
         if (keepable)
@@ -169,7 +173,7 @@ public sealed class UtilityBrain
             var current = pool.FirstOrDefault(o => o.Intent == pigeon.Intent && o.Target == pigeon.IntentTarget);
             if (current is not null)
             {
-                return new Decision(current, KeptCurrent: true, trigger, pool);
+                return new Decision(current, KeptCurrent: true, trigger, pool) { Scores = options };
             }
         }
 
@@ -188,7 +192,7 @@ public sealed class UtilityBrain
 
         // После завершения, неудачи или пропажи цели то же намерение — новая попытка, а не продолжение.
         var kept = keepable && chosen.Intent == pigeon.Intent && chosen.Target == pigeon.IntentTarget;
-        return new Decision(chosen, kept, trigger, pool);
+        return new Decision(chosen, kept, trigger, pool) { Scores = options };
     }
 
     /// <summary>Длительность нового намерения: равномерно между минимальной и максимальной.</summary>
