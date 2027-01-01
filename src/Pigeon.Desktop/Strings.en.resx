@@ -233,4 +233,7 @@
   <data xml:space="preserve" name="Factor.constant">
     <value>constant</value>
   </data>
+  <data name="Notifications" xml:space="preserve">
+    <value>Perch on notifications until exit</value>
+  </data>
 </root>

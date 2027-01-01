@@ -233,4 +233,7 @@
   <data xml:space="preserve" name="Factor.constant">
     <value>постоянный</value>
   </data>
+  <data name="Notifications" xml:space="preserve">
+    <value>Садиться на уведомления до выхода</value>
+  </data>
 </root>

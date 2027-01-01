@@ -83,6 +83,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         using var keeper = new TopmostKeeper(shadow.Handle, pigeon.Handle);
         using var tray = measurement is null ? new TrayIcon(pigeon, Ui.Format("Tray", world.Level), PigeonRenderer.Icon(sprites.Get("idle", 1, clock.Elapsed))) : null;
         using var controls = new DesktopControls(session, log, simulationClock);
+        var visits = new NotificationVisits(pigeon.Handle, shadow.Handle, seed);
         var english = Ui.English;
         var pointer = new Queue<PointerEventArgs>();
         pigeon.Pointer += (_, e) => pointer.Enqueue(e);
@@ -288,6 +289,12 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 // Сохранение по расписанию и забывание подтверждённого базой журнала (#33, #50).
                 session.Tick();
                 var state = simulation.Pigeon;
+                if (visits.Update(locomotion, world, now, controls.NotificationsEnabled && measurement is null,
+                    quiet.IsQuiet, state.Personality.Playfulness, state.Intent) is { } loss)
+                {
+                    simulation.Submit(new FootingLost(loss.Reason));
+                }
+
                 var body = locomotion.Body;
                 var intent = state.Intent;
                 if (measurement is { Resting: true })
@@ -393,7 +400,8 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     animating,
                     nextChange,
                     nextRefresh: lastRefresh + WorldRefresh,
-                    pollAt: now + (world.Cursor.IsNear ? CursorNearSleep : LongestSleep),
+                    pollAt: now + (world.Cursor.IsNear ? CursorNearSleep
+                        : controls.NotificationsEnabled && !quiet.IsQuiet ? TimeSpan.FromMilliseconds(200) : LongestSleep),
                     now);
                 if (pace.AwaitComposition)
                 {
