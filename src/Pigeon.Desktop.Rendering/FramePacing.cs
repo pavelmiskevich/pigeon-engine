@@ -33,3 +33,57 @@ public static class FramePacing
         return new Pace(AwaitComposition: false, wake > now ? wake : now);
     }
 }
+
+/// <summary>
+/// Когда перерисовывать кадр голубя и когда ждать следующего кадра (#96):
+/// на месте — только при смене сцены или кадра клипа, с пересчётом срока следующей смены;
+/// в движении — по расписанию 60 Гц, а сам переход из покоя или скрытого состояния в движение
+/// рисует актуальный кадр сразу и запускает новый отсчёт, не наследуя <see cref="TimeSpan.MaxValue"/>
+/// от доигравшего клипа вроде <c>peck</c>.
+/// </summary>
+public sealed class FrameSchedule
+{
+    private readonly TimeSpan _movingFrame;
+    private bool _wasAnimating;
+    private TimeSpan _nextChange;
+
+    public FrameSchedule(TimeSpan movingFrame)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(movingFrame, TimeSpan.Zero);
+        _movingFrame = movingFrame;
+    }
+
+    public TimeSpan NextChange => _nextChange;
+
+    /// <summary>
+    /// Решает, нужно ли рисовать кадр, и обновляет <see cref="NextChange"/>.
+    /// Хост обновляет <paramref name="shown"/> только после успешного вывода обоих окон.
+    /// </summary>
+    /// <param name="clipNextChange">Когда сменится кадр клипа по <see cref="ClipPlayer.NextChange"/>; используется в покое.</param>
+    public bool Step((StageFrame Scene, int Index) current, (StageFrame? Scene, int Index) shown,
+        bool animating, TimeSpan clipNextChange, TimeSpan now)
+    {
+        var enteredMotion = animating && (!_wasAnimating || shown.Scene is null);
+        var due = animating
+            ? enteredMotion || now >= _nextChange
+            : current != shown;
+
+        if (!animating)
+        {
+            _nextChange = clipNextChange;
+        }
+        else if (enteredMotion)
+        {
+            _nextChange = now + _movingFrame;
+        }
+        else if (due)
+        {
+            _nextChange = _nextChange <= TimeSpan.MaxValue - _movingFrame && _nextChange + _movingFrame > now
+                ? _nextChange + _movingFrame
+                : now + _movingFrame;
+        }
+
+        _wasAnimating = animating;
+        return due;
+    }
+}

@@ -130,7 +130,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var measuredWalk = 0.0;
         StageFrame? shown = null;
         var shownFrame = -1;
-        var nextChange = TimeSpan.Zero;
+        var schedule = new FrameSchedule(MovingFrame);
         var firstFrame = true;
 
         var faults = new FaultBoundary(log);
@@ -296,8 +296,9 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                     }
 
                     // В движении кадры идут по расписанию 60 Гц; на месте — только когда сменился
-                    // кадр клипа или сцена.
-                    var due = animating ? now >= nextChange : current != shown || index != shownFrame;
+                    // кадр клипа или сцена. Переход из покоя в движение рисует сразу (#96).
+                    var clipNext = !animating ? player.NextChange(sheet, now) : TimeSpan.Zero;
+                    var due = schedule.Step((current, index), (shown, shownFrame), animating, clipNext, now);
                     if (due)
                     {
                         renderer.Draw(sheet, index, current);
@@ -310,11 +311,6 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                             measurement?.OnFirstFrame();
                         }
                     }
-
-                    nextChange = !animating ? player.NextChange(sheet, now)
-                        : !due ? nextChange
-                        : nextChange + MovingFrame > now ? nextChange + MovingFrame
-                        : now + MovingFrame;
                 }
 
                 sprites.ReleaseUnused(now, UnusedClip);
@@ -343,7 +339,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 var pace = FramePacing.Next(
                     hasFrame: frame is not null,
                     animating,
-                    nextChange,
+                    schedule.NextChange,
                     nextRefresh: lastRefresh + WorldRefresh,
                     pollAt: now + (world.Cursor.IsNear ? CursorNearSleep : LongestSleep),
                     now);
