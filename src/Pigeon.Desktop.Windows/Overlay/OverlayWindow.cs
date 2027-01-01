@@ -46,7 +46,8 @@ public sealed class OverlayWindow : IDisposable
 
     /// <param name="className">Класс окна: по нему окно узнаётся в пробах и при отладке.</param>
     /// <param name="handCursor">Над окном курсор — рука: голубя можно погладить и взять.</param>
-    public OverlayWindow(string className, bool clickThrough, bool handCursor = false)
+    /// <param name="excludeFromCapture">Исключать окно из захвата экрана (C15, ТЗ §14; по умолчанию включено).</param>
+    public OverlayWindow(string className, bool clickThrough, bool handCursor = false, bool excludeFromCapture = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(className);
 
@@ -76,6 +77,7 @@ public sealed class OverlayWindow : IDisposable
 
         Windows[Handle] = this;
         _memoryDc = CreateCompatibleDC(IntPtr.Zero);
+        SetCaptureExclusion(excludeFromCapture);
     }
 
     /// <summary>Мышь над непрозрачной частью окна, а при нажатой левой кнопке — где угодно.</summary>
@@ -94,6 +96,30 @@ public sealed class OverlayWindow : IDisposable
     public int LastPresentError { get; private set; }
 
     public bool IsShown { get; private set; }
+
+    /// <summary>Применено ли исключение окна из захвата экрана (C15, ТЗ §14).</summary>
+    public bool IsExcludedFromCapture { get; private set; }
+
+    /// <summary>Код Win32 для последнего вызова <see cref="SetCaptureExclusion"/>. Ноль означает успех.</summary>
+    public int LastCaptureExclusionError { get; private set; }
+
+    /// <summary>Включает или выключает исключение окна из захвата экрана (C15, #77).</summary>
+    public bool SetCaptureExclusion(bool exclude)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var (excluded, error) = CaptureExclusionPolicy.Apply(Handle, exclude);
+        IsExcludedFromCapture = excluded;
+        LastCaptureExclusionError = error;
+        return error == 0;
+    }
+
+    /// <summary>Текущий режим захвата окна или null при ошибке <c>GetWindowDisplayAffinity</c>.</summary>
+    public uint? GetDisplayAffinity()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return CaptureExclusionPolicy.ReadAffinity(Handle);
+    }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
     public void EnsureSize(int width, int height)
