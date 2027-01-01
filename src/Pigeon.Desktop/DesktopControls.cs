@@ -49,6 +49,9 @@ internal static class Startup
 [SupportedOSPlatform("windows")]
 internal sealed class DesktopControls(PetSession session, HostLog log, SimulationClock clock) : IDisposable
 {
+    public bool NotificationsEnabled { get; private set; }
+
+    private const short Notifications = 18;
     private const short Language = 17;
     private const short Name = 10;
     private const short Auto = 11;
@@ -83,7 +86,7 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
             log.Warn("Автозапуск недоступен.", error);
         }
 
-        _settings = new ToolDialog(Ui.Text("Settings"), 248, 204,
+        _settings = new ToolDialog(Ui.Text("Settings"), 248, 223,
             Label(-1, 10, 9, 226, 11, Ui.Text("Name")),
             Edit(Name, 10, 22, 228, session.Identity.Name),
             _startupReadable ? Check(Auto, 10, 44, 228, Ui.Text("Startup"))
@@ -95,9 +98,11 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
             Button(Resume, 166, 96, 72, Ui.Text("Resume")),
             Label(-1, 10, 118, 228, 12, Ui.Text("Advisors")),
             Check(Language, 10, 133, 228, Ui.Text("English")),
-            Label(Error, 10, 151, 228, 22, ""),
-            Button(1, 88, 178, 72, Ui.Text("Save")),
-            Button(2, 166, 178, 72, Ui.Text("Close")));
+            Check(Notifications, 10, 151, 228, Ui.Text("Notifications")),
+            Label(Error, 10, 170, 228, 22, ""),
+            Button(1, 88, 197, 72, Ui.Text("Save")),
+            Button(2, 166, 197, 72, Ui.Text("Close")));
+        _settings.Check(Notifications, NotificationsEnabled);
         _settings.Check(Language, Ui.English);
         _settings.Check(Developer, _developer is not null);
         if (_startupReadable)
@@ -182,6 +187,7 @@ internal sealed class DesktopControls(PetSession session, HostLog log, Simulatio
                 Startup.Change(dialog.Checked(Auto));
             }
 
+            NotificationsEnabled = dialog.Checked(Notifications);
             var english = dialog.Checked(Language);
             if (Ui.English != english)
             {

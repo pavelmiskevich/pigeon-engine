@@ -83,6 +83,18 @@ public sealed class DesktopWorld : IAffordanceSource
 
     public DesktopTopology Topology { get; private set; } = DesktopTopology.Empty;
 
+    private IReadOnlyList<Surface> _permanentSurfaces = [];
+
+    internal Surface? Notification { get; private set; }
+
+    // Временная опора нужна для проверки маршрута и посадки. Она не должна
+    // попасть в обычные намерения, сохранённую память или выбор домашнего места.
+    internal void SetNotification(Surface? perch)
+    {
+        Notification = perch;
+        Surfaces = perch is null ? _permanentSurfaces : [.. _permanentSurfaces, perch];
+    }
+
     public IReadOnlyList<Surface> Surfaces { get; private set; } = [];
 
     /// <summary>Уровень, который этот мир даёт сейчас: не выше L2, ниже — если возможности пропали.</summary>
@@ -142,7 +154,8 @@ public sealed class DesktopWorld : IAffordanceSource
         }
 
         Topology = after;
-        Surfaces = ScreenSurfaces.Compute(after);
+        _permanentSurfaces = ScreenSurfaces.Compute(after);
+        SetNotification(Notification is { } perch && after.Find(perch.Monitor) is not null ? perch : null);
 
         var level = ComputeLevel(after);
         if (level != Level)
@@ -173,7 +186,7 @@ public sealed class DesktopWorld : IAffordanceSource
     }
 
     /// <summary>Поверхность, которую описывает affordance; <c>null</c> — это не поверхность или её больше нет.</summary>
-    public Surface? SurfaceOf(AffordanceId id) => Surfaces.FirstOrDefault(s => IdOf(s.Key) == id);
+    public Surface? SurfaceOf(AffordanceId id) => _permanentSurfaces.FirstOrDefault(s => IdOf(s.Key) == id);
 
     /// <summary>Монитор, который описывает affordance-территория; <c>null</c> — такого монитора нет.</summary>
     public MonitorKey? MonitorOfTerritory(AffordanceId id)
@@ -191,7 +204,7 @@ public sealed class DesktopWorld : IAffordanceSource
 
     /// <summary>Где голубь живёт на мониторе: панель задач, иначе пол.</summary>
     public Surface? HomeSurface(MonitorKey monitor) =>
-        Surfaces.Where(s => s.Monitor == monitor).OrderBy(s => s.Kind == SurfaceKind.Taskbar ? 0 : 1).FirstOrDefault();
+        _permanentSurfaces.Where(s => s.Monitor == monitor).OrderBy(s => s.Kind == SurfaceKind.Taskbar ? 0 : 1).FirstOrDefault();
 
     /// <summary>Монитор, которому принадлежит точка экрана; <c>null</c> — точка вне мониторов.</summary>
     public MonitorState? MonitorAt(double x, double y) =>
@@ -203,7 +216,7 @@ public sealed class DesktopWorld : IAffordanceSource
     /// <c>null</c> — под точкой поверхностей нет.
     /// </summary>
     public Surface? SurfaceBelow(double x, double y) =>
-        Surfaces.Where(s => x >= s.Left && x < s.Right && s.Y >= y - 0.5).OrderBy(s => s.Y).FirstOrDefault();
+        _permanentSurfaces.Where(s => x >= s.Left && x < s.Right && s.Y >= y - 0.5).OrderBy(s => s.Y).FirstOrDefault();
 
     /// <summary>Идентификатор affordance из ключа места: стабилен, пока жив объект, и между запусками.</summary>
     public static AffordanceId IdOf(PlaceKey place) => new(unchecked((long)StableHasher.HashString(place.Value)));
@@ -240,7 +253,7 @@ public sealed class DesktopWorld : IAffordanceSource
         }
 
         var affordances = new List<Affordance>();
-        foreach (var surface in Surfaces.Where(s => s.Monitor == here))
+        foreach (var surface in _permanentSurfaces.Where(s => s.Monitor == here))
         {
             var (kind, spot) = surface.Kind == SurfaceKind.Floor
                 ? (AffordanceKind.RestSpot, FloorSpot)

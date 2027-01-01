@@ -150,6 +150,55 @@ public sealed class DesktopLocomotion
     /// <summary>Голубя несут курсором.</summary>
     public bool IsHeld => Body.Gait == Gait.Held;
 
+    public Surface? Notification => _world.Notification;
+
+    public bool VisitNotification(Surface perch)
+    {
+        ArgumentNullException.ThrowIfNull(perch);
+        if (perch.Kind != SurfaceKind.Notification || perch.Monitor != Body.Monitor ||
+            Body.Gait is not (Gait.Stand or Gait.Walk) || Notification is not null)
+        {
+            return false;
+        }
+
+        var x = (perch.Left + (double)perch.Right) / 2;
+        var arc = Arc((Body.X, Body.Y), (x, perch.Y), perch.Scale, 0.35);
+        if (!IsVisible(arc) || arc.Duration > TimeSpan.FromSeconds(2))
+        {
+            return false;
+        }
+
+        Abort();
+        _world.SetNotification(perch);
+        _steps.Enqueue(new FlightStep([arc], perch));
+        return true;
+    }
+
+    public FootingGone? LeaveNotification(TimeSpan now, bool disappeared)
+    {
+        if (Notification is not { } perch)
+        {
+            return null;
+        }
+
+        var seated = _surface == perch.Key || Body.Gait == Gait.Land;
+        Abort();
+        _surface = null;
+        if (LandingBelow() is { } landing)
+        {
+            var x = Math.Clamp(Body.X, landing.Left + Margin(landing), landing.Right - Margin(landing));
+            var arc = Arc((Body.X, Body.Y), (x, landing.Y), landing.Scale, 0.4);
+            SetGait(Gait.Fly, now);
+            _steps.Enqueue(new FlightStep([arc], landing, SkipTakeOff: true));
+        }
+        else
+        {
+            Body = Body with { Gait = Gait.Hidden };
+        }
+
+        return seated && disappeared ? new FootingGone(DisplacementReason.PlaceGone) : null;
+    }
+
     /// <summary>
     /// Пользователь взял голубя в точке (<paramref name="x"/>, <paramref name="y"/>): движение и
     /// намерение прерываются, голубь висит в руке и машет крыльями. Невидимого голубя не взять.
@@ -274,7 +323,7 @@ public sealed class DesktopLocomotion
             return events;
         }
 
-        if (!Body.IsAirborne && _requested != _executing && _requested is { } request)
+        if (Notification is null && !Body.IsAirborne && _requested != _executing && _requested is { } request)
         {
             Plan(request, now);
         }
@@ -625,6 +674,7 @@ public sealed class DesktopLocomotion
 
     private void Abort()
     {
+        _world.SetNotification(null);
         _steps.Clear();
         _step = null;
         _executing = null;

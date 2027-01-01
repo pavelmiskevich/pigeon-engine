@@ -11,6 +11,8 @@ public enum SurfaceKind
 
     /// <summary>Верхняя кромка панели задач у нижнего края монитора.</summary>
     Taskbar = 1,
+
+    Notification = 2,
 }
 
 /// <summary>
