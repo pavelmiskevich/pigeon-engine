@@ -12,6 +12,7 @@ internal static class Native
     public const uint WsExToolWindow = 0x00000080;
     public const uint WsExLayered = 0x00080000;
     public const uint WsExNoActivate = 0x08000000;
+    public const uint WdaNone = 0x00000000;
     public const uint WdaExcludeFromCapture = 0x00000011;
     public const uint MonitorInfoFPrimary = 0x1;
     public const int MdtEffectiveDpi = 0;
@@ -20,6 +21,7 @@ internal static class Native
     public const uint EventSystemForeground = 0x0003;
     public const uint EventObjectLocationChange = 0x800B;
     public const uint WinEventOutOfContext = 0x0000;
+    public const uint WinEventSkipOwnProcess = 0x0002;
     public const uint AbmGetTaskbarPos = 0x00000005;
     public const uint AbmGetState = 0x00000004;
     public const uint AbsAutoHide = 0x0000001;
@@ -30,6 +32,8 @@ internal static class Native
     public const uint NotifyForThisSession = 0;
     public static readonly IntPtr HkeyCurrentUser = unchecked((IntPtr)(int)0x80000001);
     public const int KeyRead = 0x20019;
+    public static readonly IntPtr DpiAwarenessContextPerMonitorAwareV2 = new(-4);
+    public const int DpiAwarenessPerMonitorAware = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect
@@ -178,7 +182,7 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern uint MsgWaitForMultipleObjectsEx(uint count, IntPtr handles, uint milliseconds, uint wakeMask, uint flags);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screenDc, ref Point destination, ref Size size,
         IntPtr sourceDc, ref Point source, uint colorKey, ref BlendFunction blend, uint flags);
@@ -190,8 +194,19 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
     [DllImport("user32.dll")]
-    public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr context);
+    public static extern IntPtr GetThreadDpiAwarenessContext();
+
+    [DllImport("user32.dll")]
+    public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandleW(string? name);
@@ -248,12 +263,28 @@ internal static class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DestroyWindow(IntPtr window);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong32(IntPtr window, int index);
+
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr window, int index);
+
+    /// <summary>
+    /// В 32-битной <c>user32.dll</c> экспорта <c>GetWindowLongPtrW</c> нет — там это макрос над
+    /// <c>GetWindowLongW</c> (#116).
+    /// </summary>
+    public static IntPtr GetWindowLongPtr(IntPtr window, int index) =>
+        IntPtr.Size == 4
+            ? new IntPtr(GetWindowLong32(window, index))
+            : GetWindowLongPtr64(window, index);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -277,6 +308,9 @@ internal static class Native
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr window);
 
     [DllImport("shcore.dll")]
     public static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
@@ -346,6 +380,9 @@ internal static class Native
 
     [DllImport("kernel32.dll")]
     public static extern uint GetTickCount();
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
