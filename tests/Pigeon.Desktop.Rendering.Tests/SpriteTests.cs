@@ -1,3 +1,4 @@
+using Pigeon.World.Desktop.Locomotion;
 using SkiaSharp;
 
 namespace Pigeon.Desktop.Rendering.Tests;
@@ -126,5 +127,49 @@ public sealed class SpriteTests : IDisposable
 
         Assert.Equal(midway, scale.Value(TimeSpan.FromSeconds(1.2)), 1e-12);
         Assert.Equal(1.5, scale.Value(TimeSpan.FromSeconds(1.6)));
+    }
+
+    [Fact]
+    public void Sheet_DurationSumsFrameDurations()
+    {
+        using var idle = SpriteSheet.Load(Path.Combine(_sheets.Directory, "idle@1x.json"));
+        using var peck = SpriteSheet.Load(Path.Combine(_sheets.Directory, "peck@2x.json"));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(200), idle.Duration);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), peck.Duration);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void LocomotionDefaults_MatchBakedSpriteSheets(int scale)
+    {
+        var spritesDir = FindBakedSpritesDirectory();
+        var defaults = LocomotionSettings.Default;
+
+        using var walk = SpriteSheet.Load(Path.Combine(spritesDir, $"walk@{scale}x.json"));
+        using var hop = SpriteSheet.Load(Path.Combine(spritesDir, $"hop@{scale}x.json"));
+        using var takeoff = SpriteSheet.Load(Path.Combine(spritesDir, $"takeoff@{scale}x.json"));
+        using var land = SpriteSheet.Load(Path.Combine(spritesDir, $"land@{scale}x.json"));
+
+        var expectedWalkSpeed = walk.Metrics.Stride * defaults.SizeOnScreen / walk.Duration.TotalSeconds;
+        Assert.Equal(expectedWalkSpeed, defaults.WalkSpeed, 1e-9);
+        Assert.Equal(hop.Duration, defaults.Hop);
+        Assert.Equal(takeoff.Duration, defaults.TakeOff);
+        Assert.Equal(land.Duration, defaults.Land);
+    }
+
+    private static string FindBakedSpritesDirectory()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "PigeonEngine.slnx")))
+            {
+                return Path.Combine(dir.FullName, "assets", "sprites", "pigeon-black");
+            }
+        }
+
+        throw new DirectoryNotFoundException("Не найден корень репозитория (PigeonEngine.slnx).");
     }
 }
