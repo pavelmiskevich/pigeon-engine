@@ -37,7 +37,7 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
             monitors.Count > 0
                 ? new(Capability.MonitorEnumeration, CapabilityStatus.Available, "CGGetActiveDisplayList + CGDisplayCopyDisplayMode",
                     "рабочая область (без меню-бара и Dock) — через NSScreen.visibleFrame, проба её не читает")
-                : new(Capability.MonitorEnumeration, CapabilityStatus.Unavailable, "CGGetActiveDisplayList", "мониторы не найдены"),
+                : new(Capability.MonitorEnumeration, CapabilityStatus.Unavailable, "CGGetActiveDisplayList", "нет мониторов или не удалось согласовать их геометрию"),
             new(Capability.MonitorEvents, CapabilityStatus.Available, "CGDisplayRegisterReconfigurationCallback", Verified: false),
             Safe(() => Cursor(), false)
                 ? new(Capability.GlobalCursor, CapabilityStatus.Available, "CGEventGetLocation (без разрешений)")
@@ -59,8 +59,8 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
                     "читается только при capability Window, ТЗ §14")
                 : new(Capability.WindowTitles, CapabilityStatus.Limited, "kCGWindowName",
                     "нужно разрешение Screen Recording; Pigeon его не запрашивает"),
-            new(Capability.TaskbarGeometry, CapabilityStatus.Available, "NSScreen.visibleFrame (меню-бар и Dock)",
-                "Dock с автоскрытием — ⚠️", Verified: false),
+            new(Capability.TaskbarGeometry, CapabilityStatus.Limited, "NSScreen.visibleFrame (меню-бар и Dock)",
+                "проба не читает visibleFrame, в отчёте рабочая область совпадает с экраном", Verified: false),
             new(Capability.FullscreenDetection, CapabilityStatus.Limited, "отдельный Space + геометрия переднего окна", Verified: false),
             new(Capability.CaptureExclusion, CapabilityStatus.Limited, "NSWindow.sharingType = .none",
                 "ScreenCaptureKit в новых версиях может это игнорировать", Verified: false),
@@ -113,7 +113,7 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
         }
 
         var main = CGMainDisplayID();
-        var monitors = new List<MonitorInfo>();
+        var monitors = new List<QuartzDisplay>();
         foreach (var id in ids.Take((int)count))
         {
             var bounds = CGDisplayBounds(id);
@@ -121,17 +121,22 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
             var mode = CGDisplayCopyDisplayMode(id);
             if (mode != IntPtr.Zero)
             {
-                var points = CGDisplayModeGetWidth(mode);
-                scale = points > 0 ? (double)CGDisplayModeGetPixelWidth(mode) / points : 1.0;
-                CGDisplayModeRelease(mode);
+                try
+                {
+                    var points = CGDisplayModeGetWidth(mode);
+                    scale = points > 0 ? (double)CGDisplayModeGetPixelWidth(mode) / points : 1.0;
+                }
+                finally
+                {
+                    CGDisplayModeRelease(mode);
+                }
             }
 
-            // CGDisplayBounds — в точках; переводим в физические пиксели.
-            var rect = new PixelRect((int)(bounds.X * scale), (int)(bounds.Y * scale), (int)(bounds.Width * scale), (int)(bounds.Height * scale));
-            monitors.Add(new MonitorInfo(rect, rect, scale, id == main));
+            var pointsRect = new PixelRect((int)bounds.X, (int)bounds.Y, (int)bounds.Width, (int)bounds.Height);
+            monitors.Add(new QuartzDisplay(pointsRect, scale, id == main));
         }
 
-        return monitors;
+        return QuartzLayout.Arrange(monitors);
     }
 
     /// <summary>Число обычных окон (слой 0) и PID владельца самого верхнего. Без имён и заголовков.</summary>
@@ -143,9 +148,10 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
             return (false, 0, 0);
         }
 
+        var graphics = IntPtr.Zero;
         try
         {
-            var graphics = NativeLibrary.Load(CoreGraphics);
+            graphics = NativeLibrary.Load(CoreGraphics);
             var layerKey = Marshal.ReadIntPtr(NativeLibrary.GetExport(graphics, "kCGWindowLayer"));
             var pidKey = Marshal.ReadIntPtr(NativeLibrary.GetExport(graphics, "kCGWindowOwnerPID"));
 
@@ -162,7 +168,7 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
                 count++;
                 if (frontPid == 0)
                 {
-                    frontPid = ReadInt(window, pidKey);
+                    frontPid = QuartzLayout.ValidPid(ReadInt(window, pidKey));
                 }
             }
 
@@ -170,6 +176,11 @@ public sealed class MacCapabilityProbe : ICapabilityProbe
         }
         finally
         {
+            if (graphics != IntPtr.Zero)
+            {
+                NativeLibrary.Free(graphics);
+            }
+
             CFRelease(list);
         }
     }
