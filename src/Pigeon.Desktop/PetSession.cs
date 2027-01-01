@@ -60,7 +60,8 @@ internal sealed class PetSession
         TimeSpan? absence,
         HostLog log,
         TimeProvider clock,
-        PetSessionOptions options)
+        PetSessionOptions options,
+        long snapshotVersion = 0)
     {
         _store = store;
         _rotator = new SqliteBackupRotator(store.DatabasePath, backups);
@@ -75,7 +76,7 @@ internal sealed class PetSession
         // Записи, с которыми голубь родился или восстановлен, уже были: в журнал пишутся только новые.
         _storyLength = simulation.LifeStory.Count;
 
-        _writer = new BackgroundPetWriter(store, identity.Id, options.Writer);
+        _writer = new BackgroundPetWriter(store, identity.Id, options.Writer, snapshotVersion);
         _writer.Failed += (_, failure) => ReportWriteFailure(failure);
 
         var now = clock.GetUtcNow();
@@ -140,7 +141,7 @@ internal sealed class PetSession
         }
 
         var identity = pets[0];
-        var snapshot = await store.LoadLatestAsync(identity.Id, cancellationToken).ConfigureAwait(false);
+        var (snapshot, version) = store.LoadLatestWithVersion(identity.Id, cancellationToken);
         if (snapshot is null)
         {
             // Записан при рождении, но первый снимок не успел: жизнь начинается заново с того же seed.
@@ -167,7 +168,7 @@ internal sealed class PetSession
         log.Info(absence is { } away
             ? $"Голубь восстановлен: тик {snapshot.Tick}, приложение не работало {Describe(away)}."
             : $"Голубь восстановлен: тик {snapshot.Tick}.");
-        return new PetSession(store, backups, identity, simulation, absence, log, clock, options);
+        return new PetSession(store, backups, identity, simulation, absence, log, clock, options, version);
     }
 
     /// <summary>
