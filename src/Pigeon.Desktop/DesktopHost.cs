@@ -91,15 +91,15 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         using var keeper = new TopmostKeeper(shadow.Handle, pigeon.Handle);
         using var tray = measurement is null ? new TrayIcon(pigeon, $"Голубь · {world.Level}", PigeonRenderer.Icon(sprites.Get("idle", 1, clock.Elapsed))) : null;
         using var controls = new DesktopControls(session, log);
+        var pointer = new Queue<PointerEventArgs>();
+        pigeon.Pointer += (_, e) => pointer.Enqueue(e);
+        using var renderer = new PigeonRenderer(pigeon, shadow);
+
         if (firstRun && measurement is null)
         {
             // Значение по умолчанию выключено. Закрытие окна без сохранения не меняет автозапуск.
             controls.Show();
         }
-
-        var pointer = new Queue<PointerEventArgs>();
-        pigeon.Pointer += (_, e) => pointer.Enqueue(e);
-        using var renderer = new PigeonRenderer(pigeon, shadow);
 
         // Курсор вдали от голубя — только при C7 (ТЗ §8.2); над голубем жесты работают всегда.
         var cursorKnown = probe.Checks.Any(c => c.Capability == Capability.GlobalCursor && c.IsUsable);
