@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pigeon.Core;
@@ -64,8 +65,10 @@ public static class BehaviorConfigJson
         ArgumentNullException.ThrowIfNull(json);
 
         BehaviorDto? dto;
+        List<string> duplicateKeys;
         try
         {
+            duplicateKeys = FindDuplicateKeys(json);
             dto = JsonSerializer.Deserialize(json, BehaviorJsonContext.Default.BehaviorDto);
         }
         catch (JsonException e)
@@ -73,7 +76,7 @@ public static class BehaviorConfigJson
             throw new BehaviorConfigException($"JSON не читается: {e.Message}", e);
         }
 
-        var problems = new List<string>();
+        var problems = new List<string>(duplicateKeys);
         var config = FromDto(dto, problems);
         if (config is not null)
         {
@@ -86,6 +89,46 @@ public static class BehaviorConfigJson
         }
 
         return config;
+    }
+
+    private static List<string> FindDuplicateKeys(string json)
+    {
+        var duplicates = new List<string>();
+        var objects = new Stack<HashSet<string>>();
+        var reader = new Utf8JsonReader(
+            Encoding.UTF8.GetBytes(json),
+            new JsonReaderOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject:
+                    objects.Push(new HashSet<string>(StringComparer.Ordinal));
+                    break;
+                case JsonTokenType.EndObject:
+                    if (objects.Count > 0)
+                    {
+                        objects.Pop();
+                    }
+
+                    break;
+                case JsonTokenType.PropertyName:
+                    var name = reader.GetString() ?? string.Empty;
+                    if (objects.Count > 0 && !objects.Peek().Add(name))
+                    {
+                        duplicates.Add($"повторяющийся ключ «{name}»");
+                    }
+
+                    break;
+            }
+        }
+
+        return duplicates;
     }
 
     internal static BehaviorConfig LoadDefault()
