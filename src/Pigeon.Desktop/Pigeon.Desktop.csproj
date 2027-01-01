@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Pigeon.Desktop.Tests" />
+    <InternalsVisibleTo Include="Pigeon.Desktop.Windows.Tests" />
   </ItemGroup>
 
   <ItemGroup>
