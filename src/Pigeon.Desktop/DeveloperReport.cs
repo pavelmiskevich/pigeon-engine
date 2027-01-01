@@ -27,12 +27,22 @@ internal static class DeveloperReport
             return $"Нет доступных вариантов. Выбрано {decision.Choice.Intent}.";
         }
 
-        return string.Join("\r\n", decision.Scores.OrderByDescending(option => option.Score).Select(option =>
+        var matched = false;
+        var lines = decision.Scores.OrderByDescending(option => option.Score).Select(option =>
         {
-            var mark = option == decision.Choice ? "●" : "○";
+            var chosen = option == decision.Choice;
+            matched |= chosen;
+            var mark = chosen ? "●" : "○";
             var target = option.Target is { } id ? $" #{id.Value}" : "";
             var factors = string.Join(", ", option.LeadingFactors().Select(f => $"{f.Key} {f.Value:F2}"));
             return $"{mark} {option.Intent}{target}    {option.Score:F3}    {factors}";
-        }));
+        }).ToList();
+
+        if (!matched)
+        {
+            lines.Insert(0, $"● {decision.Choice.Intent}    {decision.Choice.Score:F3}");
+        }
+
+        return string.Join("\r\n", lines);
     }
 }
