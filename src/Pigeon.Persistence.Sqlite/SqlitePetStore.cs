@@ -319,6 +319,37 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
             return ValueTask.CompletedTask;
         }
 
+        InsertPet(connection, transaction, identity);
+        transaction.Commit();
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>Восстанавливает все карточки одной транзакцией, если другая сессия ещё не заполнила таблицу.</summary>
+    public ValueTask<bool> TryRestorePetsAsync(IReadOnlyList<PetIdentity> pets, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pets);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var connection = SqliteConnections.Open(_databasePath);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        if (LoadPets(connection, transaction).Count != 0)
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        foreach (var pet in pets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            pet.Validate();
+            InsertPet(connection, transaction, pet);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return ValueTask.FromResult(true);
+    }
+
+    private static void InsertPet(SqliteConnection connection, SqliteTransaction transaction, PetIdentity identity)
+    {
         using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText =
@@ -333,8 +364,6 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
         insert.Parameters.AddWithValue("$plumage", (int)identity.Plumage);
         insert.Parameters.AddWithValue("$version", identity.SchemaVersion);
         insert.ExecuteNonQuery();
-        transaction.Commit();
-        return ValueTask.CompletedTask;
     }
 
     /// <summary>Питомцы в базе от старшего к младшему.</summary>
@@ -344,6 +373,28 @@ public sealed class SqlitePetStore : IPetStore, IEventJournal
 
         using var connection = SqliteConnections.Open(_databasePath);
         return ValueTask.FromResult(LoadPets(connection, null));
+    }
+
+    /// <summary>
+    /// Идентификаторы питомцев, у которых есть снимки в базе, в порядке появления первого снимка
+    /// (от старшего к младшему). Нужно, чтобы подхватить питомца из базы до схемы v4, где таблицы
+    /// <c>pets</c> ещё не было (#112).
+    /// </summary>
+    public ValueTask<IReadOnlyList<PetId>> LoadSnapshotPetIdsAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var connection = SqliteConnections.Open(_databasePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT pet_id FROM snapshots GROUP BY pet_id ORDER BY MIN(id), pet_id;";
+        using var reader = command.ExecuteReader();
+        var ids = new List<PetId>();
+        while (reader.Read())
+        {
+            ids.Add(new PetId(Guid.Parse(reader.GetString(0), CultureInfo.InvariantCulture)));
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<PetId>>(ids);
     }
 
     public ValueTask<long> GetLengthAsync(PetId petId, CancellationToken cancellationToken)

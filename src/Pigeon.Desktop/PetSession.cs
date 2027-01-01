@@ -115,13 +115,18 @@ internal sealed class PetSession
             cancellationToken).ConfigureAwait(false);
         ReportOpening(store.OpenReport, log);
 
+        var now = clock.GetUtcNow();
         var pets = await store.LoadPetsAsync(cancellationToken).ConfigureAwait(false);
+        if (pets.Count == 0)
+        {
+            pets = await RecoverPetsFromSnapshotsAsync(store, now, log, cancellationToken).ConfigureAwait(false);
+        }
+
         if (pets.Count > 1)
         {
             log.Warn($"В базе {pets.Count} питомцев; живёт старший.");
         }
 
-        var now = clock.GetUtcNow();
         if (pets.Count == 0)
         {
             var seed = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong)));
@@ -285,6 +290,44 @@ internal sealed class PetSession
         away < TimeSpan.FromMinutes(2) ? $"{Math.Round(away.TotalSeconds)} с"
         : away < TimeSpan.FromHours(48) ? $"{Math.Round(away.TotalMinutes)} мин"
         : $"{Math.Round(away.TotalDays)} сут";
+
+    private static async Task<IReadOnlyList<PetIdentity>> RecoverPetsFromSnapshotsAsync(
+        SqlitePetStore store,
+        DateTimeOffset now,
+        HostLog log,
+        CancellationToken cancellationToken)
+    {
+        var petIds = await store.LoadSnapshotPetIdsAsync(cancellationToken).ConfigureAwait(false);
+        if (petIds.Count == 0)
+        {
+            return [];
+        }
+
+        var recovered = new List<PetIdentity>(petIds.Count);
+        for (var i = 0; i < petIds.Count; i++)
+        {
+            var latest = await store.LoadLatestAsync(petIds[i], cancellationToken).ConfigureAwait(false);
+            if (latest is null)
+            {
+                continue;
+            }
+
+            var identity = PetIdentity.Create(petIds[i], DefaultName, now.AddTicks(i), latest.Seed, PlumageVariant.Black);
+            recovered.Add(identity);
+        }
+
+        if (recovered.Count > 0)
+        {
+            if (!await store.TryRestorePetsAsync(recovered, cancellationToken).ConfigureAwait(false))
+            {
+                return await store.LoadPetsAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            log.Info($"Карточки питомцев восстановлены из снимков прошлой версии базы ({recovered.Count}).");
+        }
+
+        return recovered;
+    }
 
     private static void ReportOpening(StoreOpenReport report, HostLog log)
     {
