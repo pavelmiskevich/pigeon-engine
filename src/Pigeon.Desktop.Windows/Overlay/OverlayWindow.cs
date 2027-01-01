@@ -43,6 +43,7 @@ public sealed class OverlayWindow : IDisposable
     private IntPtr _bitmap;
     private bool _disposed;
     private bool _pressed;
+    private bool _displayChanged;
 
     /// <param name="className">Класс окна: по нему окно узнаётся в пробах и при отладке.</param>
     /// <param name="handCursor">Над окном курсор — рука: голубя можно погладить и взять.</param>
@@ -83,15 +84,6 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>Мышь над непрозрачной частью окна, а при нажатой левой кнопке — где угодно.</summary>
     public event EventHandler<PointerEventArgs>? Pointer;
 
-    private bool _displayChanged;
-
-    public bool TakeDisplayChange()
-    {
-        var changed = _displayChanged;
-        _displayChanged = false;
-        return changed;
-    }
-
     public IntPtr Handle { get; }
 
     public int Width { get; private set; }
@@ -128,6 +120,14 @@ public sealed class OverlayWindow : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         return CaptureExclusionPolicy.ReadAffinity(Handle);
+    }
+
+    /// <summary>Возвращает и сбрасывает признак изменения экрана, масштаба или рабочей области.</summary>
+    public bool TakeDisplayChange()
+    {
+        var changed = _displayChanged;
+        _displayChanged = false;
+        return changed;
     }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
@@ -242,6 +242,8 @@ public sealed class OverlayWindow : IDisposable
     {
         switch (message)
         {
+            case WmMouseActivate:
+                return MaNoActivate;
             case 0x007E or 0x02E0 or 0x001A: // WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE
                 if (Windows.TryGetValue(window, out var changed))
                 {
@@ -249,8 +251,6 @@ public sealed class OverlayWindow : IDisposable
                 }
 
                 return DefWindowProcW(window, message, wParam, lParam);
-            case WmMouseActivate:
-                return MaNoActivate;
             case WmLButtonDown when Windows.TryGetValue(window, out var overlay):
                 overlay._pressed = true;
                 SetCapture(window);
