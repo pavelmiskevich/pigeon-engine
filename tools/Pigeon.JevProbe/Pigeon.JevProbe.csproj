@@ -9,4 +9,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pigeon.Architecture.Tests" />
+  </ItemGroup>
+
 </Project>

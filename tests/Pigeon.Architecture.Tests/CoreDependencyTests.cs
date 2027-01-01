@@ -159,6 +159,50 @@ public sealed class CoreDependencyTests
         Assert.Empty(FindPlatformDependencies("var speed = cursor.X - previous.X;", "Pigeon.Core/Clean.cs"));
     }
 
+    [Fact]
+    public void BannedSymbols_CoverMathDoubleSingleAndRuntimeApis()
+    {
+        var lines = File.ReadAllLines(Path.Combine(RepositoryLayout.Root, "build", "BannedSymbols.Core.txt"))
+            .Select(l => l.Split(';')[0].Trim())
+            .Where(l => l.Length > 0 && !l.StartsWith('#'))
+            .ToHashSet(StringComparer.Ordinal);
+
+        string[] required =
+        [
+            "T:System.MathF",
+            "M:System.Math.SinCos(System.Double)",
+            "M:System.Math.Asinh(System.Double)",
+            "M:System.Math.Acosh(System.Double)",
+            "M:System.Math.Atanh(System.Double)",
+            "M:System.Double.Exp(System.Double)",
+            "M:System.Double.Pow(System.Double,System.Double)",
+            "M:System.Single.Sin(System.Single)",
+            "M:System.Guid.NewGuid",
+            "M:System.Guid.CreateVersion7",
+            "T:System.Security.Cryptography.RandomNumberGenerator",
+            "T:System.Threading.Tasks.Parallel",
+            "T:System.Threading.PeriodicTimer",
+            "P:System.Threading.Tasks.Task.Factory",
+            "P:System.Environment.UserName",
+            "P:System.Environment.MachineName",
+            "P:System.Environment.CurrentDirectory",
+            "P:System.Environment.OSVersion",
+            "M:System.Environment.Exit(System.Int32)",
+            "T:System.IO.RandomAccess",
+            "T:System.IO.FileSystemWatcher",
+            "T:System.IO.DriveInfo",
+            "M:System.IO.Path.GetTempPath",
+            "M:System.IO.Path.GetFullPath(System.String)",
+        ];
+
+        foreach (var symbol in required)
+        {
+            Assert.Contains(symbol, lines);
+        }
+
+        Assert.True(RepositoryLayout.Project("Pigeon.World.City.Generation").IsCore);
+    }
+
     private static IEnumerable<string> FindPlatformDependencies(string source, string relativePath) =>
         PlatformDependencyRules
             .Select(rule => (rule.Name, Match: Regex.Match(source, rule.Pattern)))
