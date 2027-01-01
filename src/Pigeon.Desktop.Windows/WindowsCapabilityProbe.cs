@@ -16,7 +16,12 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
 {
     private static readonly IntPtr PerMonitorAwareV2 = -4;
 
-    public CapabilityProbeResult Probe()
+    public CapabilityProbeResult Probe() => Probe(full: true);
+
+    /// <summary>Хосту нужны оверлей, мониторы, курсор и определение полного экрана.</summary>
+    public CapabilityProbeResult ProbeScreenWorld() => Probe(full: false);
+
+    private static CapabilityProbeResult Probe(bool full)
     {
         // Координаты и масштаб — в физических пикселях каждого монитора.
         var previousAwareness = SetThreadDpiAwarenessContext(PerMonitorAwareV2);
@@ -24,9 +29,9 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
         {
             var checks = new List<CapabilityCheck>();
             var monitors = EnumerateMonitors();
-            var (windowsOk, windowCount) = CountVisibleWindows();
+            var windowCount = 0;
 
-            ProbeOverlayWindow(checks);
+            ProbeOverlayWindow(checks, full);
 
             checks.Add(monitors.Count > 0
                 ? new(Capability.MonitorEnumeration, CapabilityStatus.Available, "EnumDisplayMonitors + GetDpiForMonitor (Per-Monitor V2)")
@@ -36,23 +41,28 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
             checks.Add(GetCursorPos(out _)
                 ? new(Capability.GlobalCursor, CapabilityStatus.Available, "GetCursorPos")
                 : new(Capability.GlobalCursor, CapabilityStatus.Unavailable, "GetCursorPos", "вызов не удался"));
-            checks.Add(windowsOk
-                ? new(Capability.WindowGeometry, CapabilityStatus.Available, "EnumWindows + DWMWA_EXTENDED_FRAME_BOUNDS, без cloaked", $"видимых окон: {windowCount}")
-                : new(Capability.WindowGeometry, CapabilityStatus.Unavailable, "EnumWindows", "перечисление окон не удалось"));
-            checks.Add(new(Capability.WindowZOrder, windowsOk ? CapabilityStatus.Available : CapabilityStatus.Unavailable,
-                "порядок EnumWindows"));
-            checks.Add(ProbeWinEventHook());
-            checks.Add(ProbeActiveApplication());
-            checks.Add(ProbeWindowTitles());
-            checks.Add(ProbeTaskbar());
             checks.Add(SHQueryUserNotificationState(out var state) == 0
                 ? new(Capability.FullscreenDetection, CapabilityStatus.Available, "SHQueryUserNotificationState", $"состояние сейчас: {state}")
                 : new(Capability.FullscreenDetection, CapabilityStatus.Unavailable, "SHQueryUserNotificationState"));
-            checks.Add(ProbeIdle());
-            checks.Add(ProbeSecretStore());
-            checks.Add(ProbeAutostart());
-            checks.Add(new(Capability.AllVirtualDesktops, CapabilityStatus.Limited, "WS_EX_TOOLWINDOW + topmost",
-                "закрепление на всех столах — недокументированный API; поведение проверяется вручную", Verified: false));
+            if (full)
+            {
+                var (windowsOk, count) = CountVisibleWindows();
+                windowCount = count;
+                checks.Add(windowsOk
+                    ? new(Capability.WindowGeometry, CapabilityStatus.Available, "EnumWindows + DWMWA_EXTENDED_FRAME_BOUNDS, без cloaked", $"видимых окон: {windowCount}")
+                    : new(Capability.WindowGeometry, CapabilityStatus.Unavailable, "EnumWindows", "перечисление окон не удалось"));
+                checks.Add(new(Capability.WindowZOrder, windowsOk ? CapabilityStatus.Available : CapabilityStatus.Unavailable,
+                    "порядок EnumWindows"));
+                checks.Add(ProbeWinEventHook());
+                checks.Add(ProbeActiveApplication());
+                checks.Add(ProbeWindowTitles());
+                checks.Add(ProbeTaskbar());
+                checks.Add(ProbeIdle());
+                checks.Add(ProbeSecretStore());
+                checks.Add(ProbeAutostart());
+                checks.Add(new(Capability.AllVirtualDesktops, CapabilityStatus.Limited, "WS_EX_TOOLWINDOW + topmost",
+                    "закрепление на всех столах — недокументированный API; поведение проверяется вручную", Verified: false));
+            }
 
             checks.Sort((a, b) => a.Capability.CompareTo(b.Capability));
             var environment = new ProbeEnvironment(
@@ -76,7 +86,7 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
     /// C1–C4, C15, C17: создаёт невидимое окно с нужными стилями, проверяет, что система их
     /// приняла, и сразу его уничтожает.
     /// </summary>
-    private static void ProbeOverlayWindow(List<CapabilityCheck> checks)
+    private static void ProbeOverlayWindow(List<CapabilityCheck> checks, bool full)
     {
         const uint exStyle = WsExLayered | WsExTransparent | WsExTopmost | WsExToolWindow | WsExNoActivate;
         var window = CreateWindowExW(exStyle, "STATIC", null, WsPopup, 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
@@ -85,6 +95,11 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
             var error = Marshal.GetLastPInvokeError();
             foreach (var capability in new[] { Capability.TransparentOverlay, Capability.ClickThrough, Capability.AlwaysOnTop, Capability.NoFocusNoTaskbar, Capability.CaptureExclusion, Capability.SessionEvents })
             {
+                if (!full && capability is Capability.CaptureExclusion or Capability.SessionEvents)
+                {
+                    continue;
+                }
+
                 checks.Add(new(capability, CapabilityStatus.Unavailable, "CreateWindowEx", $"окно не создано, ошибка {error}"));
             }
 
@@ -100,6 +115,11 @@ public sealed class WindowsCapabilityProbe : ICapabilityProbe
             checks.Add(Check(Capability.ClickThrough, Has(WsExTransparent) && Has(WsExLayered), "WS_EX_LAYERED + WS_EX_TRANSPARENT; прозрачные пиксели пропускают клики"));
             checks.Add(Check(Capability.AlwaysOnTop, Has(WsExTopmost), "WS_EX_TOPMOST"));
             checks.Add(Check(Capability.NoFocusNoTaskbar, Has(WsExNoActivate) && Has(WsExToolWindow), "WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW"));
+            if (!full)
+            {
+                return;
+            }
+
             var (excluded, captureError) = CaptureExclusionPolicy.Apply(window, exclude: true);
             const string captureMechanism = "SetWindowDisplayAffinity + GetWindowDisplayAffinity";
             checks.Add(excluded && captureError == 0

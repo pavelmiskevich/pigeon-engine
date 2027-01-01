@@ -9,6 +9,112 @@ public sealed class SpriteTests : IDisposable
 
     public void Dispose() => _sheets.Dispose();
 
+    [Theory]
+    [InlineData("frames")]
+    [InlineData("duration")]
+    [InlineData("stride")]
+    [InlineData("scale")]
+    [InlineData("frameWidth")]
+    public void InvalidPlaybackData_IsRejectedAtLoad(string field)
+    {
+        var path = Path.Combine(_sheets.Directory, "idle@1x.json");
+        var data = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        switch (field)
+        {
+            case "frames":
+                data["frames"] = new System.Text.Json.Nodes.JsonArray();
+                break;
+            case "duration":
+                data["frames"]![0]!["duration"] = 0;
+                break;
+            case "stride":
+                data["meta"]!["pigeon"]!["stride"] = 0;
+                break;
+            case "scale":
+                data["meta"]!["scale"] = "0";
+                break;
+            case "frameWidth":
+                data["meta"]!["pigeon"]!["logicalFrame"]!["w"] = 0;
+                break;
+        }
+
+        File.WriteAllText(path, data.ToJsonString());
+        var error = Assert.Throws<InvalidDataException>(() => SpriteSheet.Load(path));
+        Assert.Contains(path, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrepareFlight_FromFlySkipsTakeoff_AndReleaseUnusedCountsPendingEntries()
+    {
+        using var library = new SpriteLibrary(_sheets.Directory);
+        foreach (var clip in new[] { "fly", "land" })
+        {
+            var path = Path.Combine(_sheets.Directory, $"{clip}@1x.json");
+            if (!File.Exists(path))
+            {
+                File.Copy(Path.Combine(_sheets.Directory, "idle@1x.json"), path);
+            }
+        }
+
+        // takeoff@1x намеренно отсутствует: из фазы fly он не должен запрашиваться.
+        library.PrepareFlight(1, TimeSpan.Zero, "fly");
+        Assert.Equal(2, library.ReleaseUnused(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public void Dispose_WaitsForInFlightLoadsAndAllowsDeletingDirectory()
+    {
+        using var temp = new TestSheets();
+        foreach (var clip in new[] { "takeoff", "fly", "land" })
+        {
+            var path = Path.Combine(temp.Directory, $"{clip}@1x.json");
+            if (!File.Exists(path))
+            {
+                File.Copy(Path.Combine(temp.Directory, "idle@1x.json"), path);
+            }
+        }
+
+        using (var library = new SpriteLibrary(temp.Directory))
+        {
+            library.PrepareFlight(1, TimeSpan.Zero);
+        }
+
+        Directory.Delete(temp.Directory, recursive: true);
+        Assert.False(Directory.Exists(temp.Directory));
+    }
+
+    [Fact]
+    public async Task FlightDecode_UsesOneSheetPerClipThenExpires()
+    {
+        using var library = new SpriteLibrary(_sheets.Directory);
+        string[] clips = ["takeoff", "fly", "land"];
+        foreach (var clip in clips)
+        {
+            var path = Path.Combine(_sheets.Directory, $"{clip}@1x.json");
+            if (!File.Exists(path))
+            {
+                File.Copy(Path.Combine(_sheets.Directory, "idle@1x.json"), path);
+            }
+        }
+
+        library.PrepareFlight(1, TimeSpan.Zero);
+        library.PrepareFlight(1, TimeSpan.Zero);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cancel.CancelAfter(TimeSpan.FromSeconds(10));
+        foreach (var clip in clips)
+        {
+            while (library.IsPending(clip, 1))
+            {
+                await Task.Delay(5, cancel.Token);
+            }
+
+            var sheet = library.Get(clip, 1, TimeSpan.Zero);
+            Assert.Same(sheet, library.Get(clip, 1, TimeSpan.Zero));
+        }
+
+        Assert.Equal(3, library.ReleaseUnused(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30)));
+    }
+
     [Fact]
     public void Sheet_ReadsTrimmedFramesAndMetricsInLogicalPixels()
     {

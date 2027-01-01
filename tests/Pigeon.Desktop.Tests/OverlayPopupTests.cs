@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Pigeon.Desktop.Windows.Overlay;
 
 namespace Pigeon.Desktop.Tests;
@@ -109,4 +110,24 @@ public sealed class OverlayPopupTests
         {
         }
     }
+
+    [Fact]
+    public void OverlayWindow_TakeDisplayChange_IsSetByWmDisplayChangeAndClearedOnRead()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var overlay = new OverlayWindow($"PigeonDisplayChangeTest_{Guid.NewGuid():N}", clickThrough: true);
+        Assert.False(overlay.TakeDisplayChange());
+
+        SendMessageW(overlay.Handle, 0x007E, IntPtr.Zero, IntPtr.Zero);
+
+        Assert.True(overlay.TakeDisplayChange());
+        Assert.False(overlay.TakeDisplayChange());
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 }

@@ -61,7 +61,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
     {
         MessageLoop.EnablePerMonitorDpi();
 
-        var probe = new WindowsCapabilityProbe().Probe();
+        var probe = new WindowsCapabilityProbe().ProbeScreenWorld();
         var world = new DesktopWorld(new WindowsDesktopEnvironment(), probe.Checks);
         world.Refresh();
 
@@ -146,14 +146,18 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
         var presentFailures = new PresentFailureTracker(log);
 
         log.Info($"Мир: уровень {world.Level}, мониторов {world.Topology.Monitors.Count}.");
-        Console.WriteLine($"Голубь на мониторе {world.PigeonMonitor}, уровень {world.Level}. Меню — правый клик по голубю.");
+        var startMessage = $"Голубь на мониторе {world.PigeonMonitor}, уровень {world.Level}. Меню — правый клик по голубю.";
+        log.Info(startMessage);
+        Console.WriteLine(startMessage);
 
         while (MessageLoop.Pump())
         {
             try
             {
                 var now = clock.Elapsed;
-                if (now - lastRefresh >= WorldRefresh)
+                // Обе очереди сбрасываются за один проход. Периодический опрос страхует потерю события.
+                var changedDisplay = pigeon.TakeDisplayChange() | shadow.TakeDisplayChange();
+                if (changedDisplay || now - lastRefresh >= WorldRefresh)
                 {
                     lastRefresh = now;
                     var changes = world.Refresh();
@@ -291,6 +295,7 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 lastLoop = now;
                 var animating = moving || (measurement is not { Resting: true } && locomotion.IsMoving) || stage.IsAnimating(now);
 
+                var pendingFlight = false;
                 if (frame is not { } current)
                 {
                     pigeon.Hide();
@@ -299,42 +304,52 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 }
                 else
                 {
-                    var sheet = sprites.Get(current.Clip, SpriteLibrary.BucketFor(current.Scale), now);
-                    int index;
-                    if (current.Clip == "walk")
+                    var bucket = SpriteLibrary.BucketFor(current.Scale);
+                    if (SpriteLibrary.IsFlightClip(current.Clip))
                     {
-                        index = ClipPlayer.FrameByDistance(sheet, current.Walked);
-                    }
-                    else
-                    {
-                        player.Play(current.Clip, current.ClipStarted);
-                        index = player.FrameAt(sheet, now);
+                        sprites.PrepareFlight(bucket, now, current.Clip);
+                        pendingFlight = sprites.IsPending(current.Clip, bucket);
                     }
 
-                    // В движении кадры идут по расписанию 60 Гц; на месте — только когда сменился
-                    // кадр клипа или сцена. Переход из покоя в движение рисует сразу (#96).
-                    var clipNext = !animating ? player.NextChange(sheet, now) : TimeSpan.Zero;
-                    var due = schedule.Step((current, index), (shown, shownFrame), animating, clipNext, now);
-                    if (due)
+                    if (!pendingFlight)
                     {
-                        if (renderer.Draw(sheet, index, current, out var presentError))
+                        var sheet = sprites.Get(current.Clip, bucket, now);
+                        int index;
+                        if (current.Clip == "walk")
                         {
-                            presentFailures.OnSuccess();
-                            shown = current;
-                            shownFrame = index;
-                            measurement?.OnFrame(now);
-                            if (firstFrame)
-                            {
-                                firstFrame = false;
-                                measurement?.OnFirstFrame();
-                            }
+                            index = ClipPlayer.FrameByDistance(sheet, current.Walked);
                         }
-                        else if (presentFailures.OnFailure(presentError))
+                        else
                         {
-                            pigeon.Hide();
-                            shadow.Hide();
-                            shown = null;
-                            shownFrame = -1;
+                            player.Play(current.Clip, current.ClipStarted);
+                            index = player.FrameAt(sheet, now);
+                        }
+
+                        // В движении кадры идут по расписанию 60 Гц; на месте — только когда сменился
+                        // кадр клипа или сцена. Переход из покоя в движение рисует сразу (#96).
+                        var clipNext = !animating ? player.NextChange(sheet, now) : TimeSpan.Zero;
+                        var due = schedule.Step((current, index), (shown, shownFrame), animating, clipNext, now);
+                        if (due)
+                        {
+                            if (renderer.Draw(sheet, index, current, out var presentError))
+                            {
+                                presentFailures.OnSuccess();
+                                shown = current;
+                                shownFrame = index;
+                                measurement?.OnFrame(now);
+                                if (firstFrame)
+                                {
+                                    firstFrame = false;
+                                    measurement?.OnFirstFrame();
+                                }
+                            }
+                            else if (presentFailures.OnFailure(presentError))
+                            {
+                                pigeon.Hide();
+                                shadow.Hide();
+                                shown = null;
+                                shownFrame = -1;
+                            }
                         }
                     }
                 }
@@ -358,6 +373,13 @@ internal sealed class DesktopHost(string spritesDirectory, Measurement? measurem
                 }
 
                 faults.Succeeded();
+
+                if (pendingFlight)
+                {
+                    // Оставляем последний видимый кадр. Сообщения по-прежнему будят цикл.
+                    MessageLoop.Wait(MovingFrame);
+                    continue;
+                }
 
                 // В движении кадры идут по композиции DWM: таймер ожидания слишком груб для 60 Гц. На
                 // месте и без кадра — спать до смены кадра или опроса экрана. Отдельно ради тика

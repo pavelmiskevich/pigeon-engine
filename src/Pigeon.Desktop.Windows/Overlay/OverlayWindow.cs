@@ -21,12 +21,15 @@ public sealed class OverlayWindow : IDisposable
 {
     private const uint WsPopup = 0x80000000;
     private const uint WmDestroy = 0x0002;
+    private const uint WmSettingChange = 0x001A;
     private const uint WmMouseActivate = 0x0021;
+    private const uint WmDisplayChange = 0x007E;
     private const uint WmMouseMove = 0x0200;
     private const uint WmLButtonDown = 0x0201;
     private const uint WmLButtonUp = 0x0202;
     private const uint WmRButtonUp = 0x0205;
     private const uint WmCaptureChanged = 0x0215;
+    private const uint WmDpiChanged = 0x02E0;
     private const int MaNoActivate = 3;
     private const int SwShowNoActivate = 4;
     private const uint UlwAlpha = 2;
@@ -43,6 +46,7 @@ public sealed class OverlayWindow : IDisposable
     private IntPtr _bitmap;
     private bool _disposed;
     private bool _pressed;
+    private bool _displayChanged;
 
     /// <param name="className">Класс окна: по нему окно узнаётся в пробах и при отладке.</param>
     /// <param name="handCursor">Над окном курсор — рука: голубя можно погладить и взять.</param>
@@ -119,6 +123,14 @@ public sealed class OverlayWindow : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         return CaptureExclusionPolicy.ReadAffinity(Handle);
+    }
+
+    /// <summary>Возвращает и сбрасывает признак изменения экрана, масштаба или рабочей области.</summary>
+    public bool TakeDisplayChange()
+    {
+        var changed = _displayChanged;
+        _displayChanged = false;
+        return changed;
     }
 
     /// <summary>Меняет размер буфера, если нужно; содержимое после смены размера не определено.</summary>
@@ -235,6 +247,13 @@ public sealed class OverlayWindow : IDisposable
         {
             case WmMouseActivate:
                 return MaNoActivate;
+            case WmDisplayChange or WmDpiChanged or WmSettingChange:
+                if (Windows.TryGetValue(window, out var changed))
+                {
+                    changed._displayChanged = true;
+                }
+
+                return DefWindowProcW(window, message, wParam, lParam);
             case WmLButtonDown when Windows.TryGetValue(window, out var overlay):
                 overlay._pressed = true;
                 SetCapture(window);
