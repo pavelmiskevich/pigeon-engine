@@ -114,4 +114,51 @@ public sealed class BackupRotatorTests
 
         Assert.Empty(Directory.EnumerateFiles(backups, "*.tmp"));
     }
+
+    [Fact]
+    public async Task ClockMovedBackwards_DoesNotBlockBackupIfDue_AndDoesNotDeleteNewlyCreatedBackup()
+    {
+        using var db = new TestDatabase();
+        await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        var rotator = new SqliteBackupRotator(db.Path, backups, keep: 1);
+
+        rotator.CreateBackup(new DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero));
+        var created = rotator.CreateBackup(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
+
+        Assert.True(File.Exists(created));
+        Assert.Contains(created, rotator.ListBackups());
+
+        // Даже если в каталоге осталась только копия с датой из будущего, BackupIfDue делает копию за текущие сутки.
+        var futureOnlyDir = Path.Combine(db.Directory, "backups-future");
+        var futureRotator = new SqliteBackupRotator(db.Path, futureOnlyDir, keep: 1);
+        futureRotator.CreateBackup(new DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero));
+
+        var today = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+        var createdDue = futureRotator.BackupIfDue(today);
+        Assert.NotNull(createdDue);
+        Assert.True(File.Exists(createdDue));
+        Assert.Null(futureRotator.BackupIfDue(today.AddHours(3)));
+    }
+
+    [Fact]
+    public async Task LeftoverTmpSidecars_AreRemovedByTheNextBackup_AndFailedBackupLeavesNoTmpSidecars()
+    {
+        using var db = new TestDatabase();
+        var store = await SqlitePetStore.OpenAsync(db.Path, TestContext.Current.CancellationToken);
+        var simulation = TestDatabase.RunSimulation(17, 400);
+        await store.SaveAsync(Pet, simulation.CreateSnapshot(), simulation.Journal, TestContext.Current.CancellationToken);
+        var backups = Path.Combine(db.Directory, "backups");
+        Directory.CreateDirectory(backups);
+        await File.WriteAllTextAsync(Path.Combine(backups, "pigeon-20261001-000000.db.tmp"), "обрыв", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(backups, "pigeon-20261001-000000.db.tmp-wal"), "wal", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(backups, "pigeon-20261001-000000.db.tmp-shm"), "shm", TestContext.Current.CancellationToken);
+
+        new SqliteBackupRotator(db.Path, backups).CreateBackup(Start);
+        Assert.Empty(Directory.EnumerateFiles(backups, "*.tmp*"));
+
+        TestDatabase.DamageDataPages(db.Path);
+        Assert.ThrowsAny<IOException>(() => new SqliteBackupRotator(db.Path, backups).CreateBackup(Start.AddDays(1)));
+        Assert.Empty(Directory.EnumerateFiles(backups, "*.tmp*"));
+    }
 }

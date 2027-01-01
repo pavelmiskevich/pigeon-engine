@@ -52,6 +52,22 @@ public sealed class PetSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task FirstStart_DailyBackupContainsInitialSnapshot()
+    {
+        var session = await Open();
+        var identity = session.Identity;
+        // Закрываем без saveFinal: в копии должен оказаться именно стартовый снимок, а не 0 снимков (#121).
+        await session.CloseAsync(saveFinal: false);
+
+        var backupsDir = Path.Combine(Data, PetSession.BackupsName);
+        var backup = Assert.Single(Directory.EnumerateFiles(backupsDir, "pigeon-*.db"));
+        var backupStore = await Pigeon.Persistence.Sqlite.SqlitePetStore.OpenAsync(backup, TestContext.Current.CancellationToken);
+        var snapshot = await backupStore.LoadLatestAsync(identity.Id, TestContext.Current.CancellationToken);
+        Assert.NotNull(snapshot);
+        Assert.Equal(identity.Seed, snapshot.Seed);
+    }
+
+    [Fact]
     public async Task Restart_ContinuesTheSameLife_AndCountsTheAbsence()
     {
         var first = await Open();
